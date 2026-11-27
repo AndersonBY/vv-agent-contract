@@ -36,7 +36,7 @@ jobs:
           POSTGRES_PASSWORD: vv_agent_test
           POSTGRES_DB: vv_agent_test
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U vv_agent -d vv_agent_test"
           --health-interval 10s
@@ -48,11 +48,9 @@ jobs:
       PYTEST_SHARDS: "4"
       PYTHONPATH: ${{ github.workspace }}/vv-agent
       PGHOST: 127.0.0.1
-      PGPORT: "5432"
       PGUSER: vv_agent
       PGPASSWORD: vv_agent_test
       PGDATABASE: vv_agent_test
-      VV_AGENT_TEST_POSTGRES_DSN: postgresql://vv_agent:vv_agent_test@127.0.0.1:5432/vv_agent_test
     steps:
       - name: Checkout contract
         uses: actions/checkout@v6
@@ -89,6 +87,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y postgresql-client ripgrep
 
       - name: Run local-equivalent conformance gate
+        env:
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+          VV_AGENT_TEST_POSTGRES_DSN: postgresql://vv_agent:vv_agent_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vv_agent_test
         run: |
           python3 contract/scripts/cross_repository_conformance.py \
             --ci \

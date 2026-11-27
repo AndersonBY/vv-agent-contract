@@ -120,8 +120,8 @@ def postgres_env(dsn: str, base: dict[str, str]) -> dict[str, str]:
         raise GateError("PostgreSQL DSN must use the postgres:// or postgresql:// scheme")
     if parsed.hostname != "127.0.0.1":
         raise GateError("PostgreSQL DSN must use the TCP loopback host 127.0.0.1")
-    if parsed.port != 5432:
-        raise GateError("PostgreSQL DSN must use TCP port 5432")
+    if parsed.port is None:
+        raise GateError("PostgreSQL DSN must include a TCP port")
     if parsed.username != POSTGRES_USER or parsed.password != POSTGRES_PASSWORD:
         raise GateError("PostgreSQL DSN credentials do not match the CI service")
     if parsed.path.removeprefix("/") != POSTGRES_DATABASE:
@@ -132,7 +132,7 @@ def postgres_env(dsn: str, base: dict[str, str]) -> dict[str, str]:
     env["PGUSER"] = POSTGRES_USER
     env["PGPASSWORD"] = POSTGRES_PASSWORD
     env["PGDATABASE"] = POSTGRES_DATABASE
-    env["PGPORT"] = "5432"
+    env["PGPORT"] = str(parsed.port)
     return env
 
 
@@ -161,7 +161,7 @@ class LocalPostgres:
                 "--env",
                 f"POSTGRES_DB={POSTGRES_DATABASE}",
                 "--publish",
-                "127.0.0.1:5432:5432",
+                "127.0.0.1::5432",
                 POSTGRES_IMAGE,
             ],
             cwd=Path.cwd(),

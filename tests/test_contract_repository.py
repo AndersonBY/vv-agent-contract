@@ -167,7 +167,7 @@ class ContractRepositoryTests(unittest.TestCase):
             self.assertIn(required, workflow)
         self.assertIn('"psql", "-AtX"', runner)
         self.assertIn('POSTGRES_IMAGE = "postgres:17"', runner)
-        self.assertIn('"127.0.0.1:5432:5432"', runner)
+        self.assertIn('"127.0.0.1::5432"', runner)
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
         self.assertNotIn("redis", workflow.lower())
 
