@@ -42,6 +42,7 @@ jobs:
         ports:
           - 5432
         options: >-
+          --shm-size=1g
           --health-cmd "pg_isready -U vv_agent -d vv_agent_test"
           --health-interval 10s
           --health-timeout 5s

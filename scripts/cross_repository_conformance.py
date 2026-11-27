@@ -29,6 +29,7 @@ POSTGRES_USER = "vv_agent"
 POSTGRES_PASSWORD = "vv_agent_test"
 POSTGRES_DATABASE = "vv_agent_test"
 POSTGRES_IMAGE = "postgres:17"
+POSTGRES_SHM_SIZE = "1g"
 PYTHON_VERSION = "3.12"
 HISTORICAL_READER_VERSION = "0.36.0"
 PYTEST_SHARDS = 4
@@ -185,6 +186,8 @@ class LocalPostgres:
                 f"POSTGRES_PASSWORD={POSTGRES_PASSWORD}",
                 "--env",
                 f"POSTGRES_DB={POSTGRES_DATABASE}",
+                "--shm-size",
+                POSTGRES_SHM_SIZE,
                 "--publish",
                 "127.0.0.1::5432",
                 POSTGRES_IMAGE,
