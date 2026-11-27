@@ -96,7 +96,16 @@ class ContractRepositoryTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
             encoding="utf-8"
         )
+        runner = (ROOT / "scripts/cross_repository_conformance.py").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("path: vv-agent\n", workflow)
+        self.assertIn("cross_repository_conformance.py", workflow)
+        self.assertIn("contract_sha:", workflow)
+        self.assertIn("python_sha:", workflow)
+        self.assertIn("preflight_plan_sha:", workflow)
+        self.assertIn("--expected-plan-sha", workflow)
+        self.assertNotIn("schedule:", workflow)
         for removed in (
             "rust_ref",
             "vv-agent-rs",
@@ -107,11 +116,12 @@ class ContractRepositoryTests(unittest.TestCase):
             "CROSS_HISTORY",
         ):
             self.assertNotIn(removed, workflow)
-        for command in ("uv run pytest", "uv run ruff check .", "uv run ty check"):
-            self.assertIn(command, workflow)
-        self.assertIn("check --source contract", workflow)
-        self.assertIn("check --artifact", workflow)
-        self.assertIn("contract/scripts/contractctl.py --root contract build", workflow)
+        for command in ('"uv", "run", "pytest"', '"uv", "run", "ruff", "check"', '"uv", "run", "ty", "check"'):
+            self.assertIn(command, runner)
+        self.assertIn("check", runner)
+        self.assertIn("--source", runner)
+        self.assertIn("--artifact", runner)
+        self.assertIn("contractctl.py", runner)
 
     def test_record_verified_requires_all_default_branches(self) -> None:
         workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
@@ -121,10 +131,8 @@ class ContractRepositoryTests(unittest.TestCase):
             "- name: Update verified support matrix", maxsplit=1
         )[1].split("- name: Commit verified support matrix", maxsplit=1)[0]
 
-        for input_name in ("contract_ref", "python_ref"):
-            self.assertIn(
-                f'test "${{{{ inputs.{input_name} }}}}" = "main"', recording_step
-            )
+        self.assertIn('git -C contract rev-parse origin/main', recording_step)
+        self.assertIn('git -C vv-agent rev-parse origin/main', recording_step)
 
     def test_validate_workflow_supports_manual_dispatch(self) -> None:
         workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
@@ -138,24 +146,28 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertIn("node scripts/verify_jcs.mjs", workflow)
 
     def test_cross_repository_workflow_runs_canonical_jcs_gate(self) -> None:
-        workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
+        runner = (ROOT / "scripts/cross_repository_conformance.py").read_text(
             encoding="utf-8"
         )
 
-        self.assertIn("node contract/scripts/verify_jcs.mjs", workflow)
+        self.assertIn('"node", "scripts/verify_jcs.mjs"', runner)
 
     def test_cross_repository_workflow_provisions_real_databases(self) -> None:
         workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
             encoding="utf-8"
         )
+        runner = (ROOT / "scripts/cross_repository_conformance.py").read_text(
+            encoding="utf-8"
+        )
         for required in (
             "image: postgres:",
             "pg_isready",
-            "psql -Atc 'SELECT 1'",
             "VV_AGENT_TEST_POSTGRES_DSN:",
-            "job.services.postgres.ports['5432']",
         ):
             self.assertIn(required, workflow)
+        self.assertIn('"psql", "-AtX"', runner)
+        self.assertIn('POSTGRES_IMAGE = "postgres:17"', runner)
+        self.assertIn('"127.0.0.1:5432:5432"', runner)
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
         self.assertNotIn("redis", workflow.lower())
 

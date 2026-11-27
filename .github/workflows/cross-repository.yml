@@ -3,23 +3,23 @@ name: Cross-repository conformance
 on:
   workflow_dispatch:
     inputs:
-      contract_ref:
-        description: Contract Git ref
+      contract_sha:
+        description: Complete Contract commit SHA already passed local conformance
         required: true
-        default: main
         type: string
-      python_ref:
-        description: vv-agent Git ref or commit
+      python_sha:
+        description: Complete vv-agent commit SHA already passed local conformance
         required: true
-        default: main
+        type: string
+      preflight_plan_sha:
+        description: SHA-256 digest printed by the local conformance runner
+        required: true
         type: string
       record_verified:
         description: Record the successful implementation revisions in support-matrix.json
         required: true
         default: false
         type: boolean
-  schedule:
-    - cron: "23 3 * * 1"
 
 permissions:
   contents: write
@@ -27,7 +27,7 @@ permissions:
 jobs:
   conformance:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:17
@@ -36,7 +36,7 @@ jobs:
           POSTGRES_PASSWORD: vv_agent_test
           POSTGRES_DB: vv_agent_test
         ports:
-          - 5432
+          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U vv_agent -d vv_agent_test"
           --health-interval 10s
@@ -45,12 +45,20 @@ jobs:
     env:
       UV_NO_SOURCES: "1"
       VV_AGENT_RUN_LIVE_TESTS: "0"
+      PYTEST_SHARDS: "4"
+      PYTHONPATH: ${{ github.workspace }}/vv-agent
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: vv_agent
+      PGPASSWORD: vv_agent_test
+      PGDATABASE: vv_agent_test
+      VV_AGENT_TEST_POSTGRES_DSN: postgresql://vv_agent:vv_agent_test@127.0.0.1:5432/vv_agent_test
     steps:
       - name: Checkout contract
         uses: actions/checkout@v6
         with:
           path: contract
-          ref: ${{ inputs.contract_ref || 'main' }}
+          ref: ${{ inputs.contract_sha }}
           fetch-depth: 0
 
       - name: Checkout Python implementation
@@ -58,7 +66,8 @@ jobs:
         with:
           repository: AndersonBY/vv-agent
           path: vv-agent
-          ref: ${{ inputs.python_ref || 'main' }}
+          ref: ${{ inputs.python_sha }}
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -72,55 +81,34 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v8.2.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: vv-agent/uv.lock
 
       - name: Install native test tools
         run: sudo apt-get update && sudo apt-get install -y postgresql-client ripgrep
 
-      - name: Probe PostgreSQL service
-        shell: bash
-        env:
-          PGHOST: 127.0.0.1
-          PGPORT: ${{ job.services.postgres.ports['5432'] }}
-          PGUSER: vv_agent
-          PGPASSWORD: vv_agent_test
-          PGDATABASE: vv_agent_test
-        run: test "$(psql -Atc 'SELECT 1')" = 1
-
-      - name: Validate canonical contract
+      - name: Run local-equivalent conformance gate
         run: |
-          python3 contract/scripts/contractctl.py --root contract validate
-          node contract/scripts/verify_jcs.mjs
-          python3 -m unittest discover -s contract/tests
-          python3 contract/scripts/contractctl.py --root contract build --output-dir contract/dist
-
-      - name: Verify Python locked snapshot
-        run: |
-          python3 vv-agent/scripts/contract_snapshot.py --repo-root vv-agent check --source contract
-          python3 vv-agent/scripts/contract_snapshot.py --repo-root vv-agent check --artifact "$(python3 -c 'import json; print(json.load(open("vv-agent/contract.lock.json"))["artifact_url"])')"
-
-      - name: Run Python full gate
-        working-directory: vv-agent
-        env:
-          VV_AGENT_TEST_POSTGRES_DSN: postgresql://vv_agent:vv_agent_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vv_agent_test
-          TMPDIR: /tmp
-        run: |
-          uv sync --dev --extra s3
-          uv run pytest -o faulthandler_timeout=120 -k "not simulation_smoke"
-          uv run ruff check .
-          uv run ty check
-
-      - name: Run Python seeded simulation smoke
-        working-directory: vv-agent
-        run: TMPDIR=/dev/shm timeout 60s uv run pytest tests/sim -k smoke -q -s
+          python3 contract/scripts/cross_repository_conformance.py \
+            --ci \
+            --contract-root contract \
+            --python-root vv-agent \
+            --contract-sha "${{ inputs.contract_sha }}" \
+            --python-sha "${{ inputs.python_sha }}" \
+            --postgres-dsn "$VV_AGENT_TEST_POSTGRES_DSN" \
+            --expected-plan-sha "${{ inputs.preflight_plan_sha }}"
 
       - name: Record evidence
+        if: always()
         shell: bash
         run: |
           {
-            echo "## Cross-repository conformance"
+            echo "## Cross-repository conformance evidence"
             echo
             echo "- Contract: \`$(git -C contract rev-parse HEAD)\`"
             echo "- Python: \`$(git -C vv-agent rev-parse HEAD)\`"
+            echo "- Preflight plan: \`${{ inputs.preflight_plan_sha }}\`"
             echo "- Fixture manifest: \`$(sha256sum contract/fixtures/SHA256SUMS | cut -d' ' -f1)\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -129,8 +117,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "${{ inputs.contract_ref }}" = "main"
-          test "${{ inputs.python_ref }}" = "main"
+          test "$(git -C contract rev-parse origin/main)" = "${{ inputs.contract_sha }}"
+          test "$(git -C vv-agent rev-parse origin/main)" = "${{ inputs.python_sha }}"
           python_revision="$(git -C vv-agent rev-parse HEAD)"
           run_url="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           python3 contract/scripts/record_adoption.py \
