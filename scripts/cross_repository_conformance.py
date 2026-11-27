@@ -24,10 +24,13 @@ from urllib.parse import urlparse
 
 
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+PLAN_SHA = re.compile(r"^[0-9a-f]{64}$")
 POSTGRES_USER = "vv_agent"
 POSTGRES_PASSWORD = "vv_agent_test"
 POSTGRES_DATABASE = "vv_agent_test"
 POSTGRES_IMAGE = "postgres:17"
+PYTHON_VERSION = "3.12"
+HISTORICAL_READER_VERSION = "0.36.0"
 PYTEST_SHARDS = 4
 SERIAL_FILES = (
     "tests/session/test_admission_heartbeat.py",
@@ -50,14 +53,6 @@ SERIAL_FILES = (
 )
 SERIAL_NODE_IDS = (
     "tests/session/test_app_server_tool_results.py::test_64mib_resource_pages_read_at_most_twice_the_retained_bytes[postgres]",
-    "tests/session/test_tools_control_parity.py::test_cancellation_descendant_control_result_events_parity[postgres-False-False]",
-    "tests/session/test_tools_control_parity.py::test_cancellation_descendant_control_result_events_parity[postgres-False-True]",
-    "tests/session/test_tools_control_parity.py::test_cancellation_descendant_control_result_events_parity[postgres-True-False]",
-    "tests/session/test_tools_control_parity.py::test_cancellation_descendant_control_result_events_parity[postgres-True-True]",
-    "tests/session/test_tools_control_parity.py::test_cancellation_descendant_control_result_events_parity[sqlite-False-False]",
-    "tests/session/test_tools_control_parity.py::test_cancellation_descendant_control_result_events_parity[sqlite-False-True]",
-    "tests/session/test_tools_control_parity.py::test_cancellation_descendant_control_result_events_parity[sqlite-True-False]",
-    "tests/session/test_tools_control_parity.py::test_cancellation_descendant_control_result_events_parity[sqlite-True-True]",
     "tests/session/test_tools_control_parity.py::test_background_unknown_stop_is_not_confirmed_parity",
 )
 SPLIT_FILES = {
@@ -75,7 +70,12 @@ def log(message: str) -> None:
 
 
 def command_text(command: list[str]) -> str:
-    redacted = ["<redacted>" if value.startswith("POSTGRES_PASSWORD=") else value for value in command]
+    redacted = []
+    for value in command:
+        if value.startswith(("POSTGRES_PASSWORD=", "PGPASSWORD=")):
+            redacted.append("<redacted>")
+            continue
+        redacted.append(re.sub(r"(postgres(?:ql)?://[^:]+:)[^@]+(@)", r"\1<redacted>\2", value))
     return " ".join(redacted)
 
 
@@ -99,6 +99,31 @@ def output(command: list[str], *, cwd: Path, env: dict[str, str], label: str) ->
 def require_command(name: str) -> None:
     if shutil.which(name) is None:
         raise GateError(f"required command is unavailable: {name}")
+
+
+def resolve_python312(*, cwd: Path, env: dict[str, str]) -> str:
+    executable = output(["uv", "python", "find", PYTHON_VERSION], cwd=cwd, env=env, label="resolve Python 3.12")
+    executable = executable.strip()
+    if not executable:
+        raise GateError("uv did not resolve a Python 3.12 executable")
+    version = output([executable, "-c", "import sys; print('.'.join(map(str, sys.version_info[:2])))"], cwd=cwd, env=env, label="verify Python 3.12").strip()
+    if version != PYTHON_VERSION:
+        raise GateError(f"resolved Python executable reports {version}, expected {PYTHON_VERSION}")
+    return executable
+
+
+def check_remote_revision(root: Path, expected: str, label: str, *, env: dict[str, str]) -> None:
+    advertised = output(["git", "ls-remote", "--heads", "--tags", "origin"], cwd=root, env=env, label=f"verify pushed {label}")
+    if expected not in {line.split()[0] for line in advertised.splitlines() if line.split()}:
+        raise GateError(f"{label} {expected} is not the tip of any branch or tag on origin")
+
+
+def locked_artifact_url(python_root: Path) -> str:
+    lock = json.loads((python_root / "contract.lock.json").read_text(encoding="utf-8"))
+    artifact_url = lock.get("artifact_url")
+    if not isinstance(artifact_url, str) or not artifact_url.startswith("https://"):
+        raise GateError("contract.lock.json artifact_url must be an HTTPS URL")
+    return artifact_url
 
 
 def check_revision(root: Path, expected: str, label: str, *, allow_dirty: bool) -> None:
@@ -205,13 +230,19 @@ def probe_postgres(env: dict[str, str], *, cwd: Path) -> None:
         raise GateError(f"PostgreSQL identity is {result!r}, expected {expected!r}")
 
 
-def contract_checks(contract_root: Path, env: dict[str, str], contract_sha: str, artifact_root: Path) -> Path:
-    run(["python3", "scripts/contractctl.py", "--root", ".", "validate"], cwd=contract_root, env=env, label="validate canonical contract")
+def contract_checks(
+    contract_root: Path,
+    env: dict[str, str],
+    contract_sha: str,
+    artifact_root: Path,
+    python312: str,
+) -> Path:
+    run([python312, "scripts/contractctl.py", "--root", ".", "validate"], cwd=contract_root, env=env, label="validate canonical contract")
     run(["node", "scripts/verify_jcs.mjs"], cwd=contract_root, env=env, label="verify canonical JCS")
-    run(["python3", "-m", "unittest", "discover", "-s", "tests"], cwd=contract_root, env=env, label="run contract tests")
+    run([python312, "-m", "unittest", "discover", "-s", "tests"], cwd=contract_root, env=env, label="run contract tests")
     run(
         [
-            "python3",
+            python312,
             "scripts/contractctl.py",
             "--root",
             ".",
@@ -231,33 +262,45 @@ def contract_checks(contract_root: Path, env: dict[str, str], contract_sha: str,
     return artifacts[0]
 
 
-def python_preflight(contract_root: Path, python_root: Path, artifact: Path, env: dict[str, str]) -> None:
+def python_preflight(
+    contract_root: Path,
+    python_root: Path,
+    artifact: Path,
+    env: dict[str, str],
+    python312: str,
+) -> None:
     run(
-        ["python3", "scripts/contract_snapshot.py", "--repo-root", ".", "check", "--source", str(contract_root)],
+        [python312, "scripts/contract_snapshot.py", "--repo-root", ".", "check", "--source", str(contract_root)],
         cwd=python_root,
         env=env,
         label="verify Python locked snapshot",
     )
     run(
-        ["python3", "scripts/contract_snapshot.py", "--repo-root", ".", "check", "--artifact", str(artifact)],
+        [python312, "scripts/contract_snapshot.py", "--repo-root", ".", "check", "--artifact", str(artifact)],
         cwd=python_root,
         env=env,
         label="verify built contract artifact",
     )
+    run(
+        [python312, "scripts/contract_snapshot.py", "--repo-root", ".", "check", "--artifact", locked_artifact_url(python_root)],
+        cwd=python_root,
+        env=env,
+        label="verify published contract artifact",
+    )
     run(["uv", "sync", "--locked", "--dev", "--extra", "s3"], cwd=python_root, env=env, label="install locked Python gate dependencies")
-    historical_root = Path(tempfile.mkdtemp(prefix="vv-agent-0.33.3-", dir=os.environ.get("RUNNER_TEMP")))
+    historical_root = Path(tempfile.mkdtemp(prefix=f"vv-agent-{HISTORICAL_READER_VERSION}-", dir=os.environ.get("RUNNER_TEMP")))
     try:
-        run(["uv", "venv", "--python", "3.12", str(historical_root)], cwd=python_root, env=env, label="create historical compatibility environment")
+        run(["uv", "venv", "--python", PYTHON_VERSION, str(historical_root)], cwd=python_root, env=env, label="create historical compatibility environment")
         historical_python = historical_root / "bin" / "python"
         run(
-            ["uv", "pip", "install", "--python", str(historical_python), "vv-agent[postgres]==0.33.3"],
+            ["uv", "pip", "install", "--python", str(historical_python), f"vv-agent[postgres]=={HISTORICAL_READER_VERSION}"],
             cwd=python_root,
             env=env,
-            label="install historical compatibility reader",
+            label=f"install historical compatibility reader {HISTORICAL_READER_VERSION}",
         )
-        env["VV_AGENT_0333_PYTHON"] = str(historical_python)
-        run(["python3", "scripts/check_repository_contracts.py"], cwd=python_root, env=env, label="verify repository contract boundaries")
-        run(["uv", "run", "ruff", "format", "--check", "."], cwd=python_root, env=env, label="verify Python formatting")
+        env["VV_AGENT_0360_PYTHON"] = str(historical_python)
+        run([python312, "scripts/check_repository_contracts.py"], cwd=python_root, env=env, label="verify repository contract boundaries")
+        run(["uv", "run", "--python", PYTHON_VERSION, "ruff", "format", "--check", "."], cwd=python_root, env=env, label="verify Python formatting")
     except BaseException:
         shutil.rmtree(historical_root, ignore_errors=True)
         raise
@@ -269,7 +312,7 @@ def test_plan(python_root: Path, env: dict[str, str]) -> dict[str, object]:
     if missing_serial_files:
         raise GateError(f"configured serial gate files are missing: {missing_serial_files}")
     collected = output(
-        ["uv", "run", "pytest", "--collect-only", "-q", "-k", "not simulation_smoke"],
+        ["uv", "run", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "--collect-only", "-q", "-k", "not simulation_smoke"],
         cwd=python_root,
         env=env,
         label="collect Python conformance tests",
@@ -337,7 +380,21 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
         log_path = log_root / f"pytest-shard-{shard}.log"
         handle = log_path.open("w")
         process = subprocess.Popen(
-            ["uv", "run", "pytest", "-x", "-vv", "-k", "not simulation_smoke", "-o", "faulthandler_timeout=120", *nodes],
+            [
+                "uv",
+                "run",
+                "--python",
+                PYTHON_VERSION,
+                "pytest",
+                "--strict-markers",
+                "-x",
+                "-vv",
+                "-k",
+                "not simulation_smoke",
+                "-o",
+                "faulthandler_timeout=120",
+                *nodes,
+            ],
             cwd=python_root,
             env=env,
             stdout=handle,
@@ -390,7 +447,21 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
 def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, object]) -> None:
     for index, path in enumerate(SERIAL_FILES):
         run(
-            ["uv", "run", "pytest", "-x", "-vv", "-k", "not simulation_smoke", "-o", "faulthandler_timeout=120", path],
+            [
+                "uv",
+                "run",
+                "--python",
+                PYTHON_VERSION,
+                "pytest",
+                "--strict-markers",
+                "-x",
+                "-vv",
+                "-k",
+                "not simulation_smoke",
+                "-o",
+                "faulthandler_timeout=120",
+                path,
+            ],
             cwd=python_root,
             env=env,
             label=f"run serial gate {index + 1}/{len(SERIAL_FILES)} {path}",
@@ -399,7 +470,21 @@ def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, obj
     assert isinstance(serial_node_ids, list)
     for node_id in serial_node_ids:
         run(
-            ["uv", "run", "pytest", "-x", "-vv", "-k", "not simulation_smoke", "-o", "faulthandler_timeout=120", node_id],
+            [
+                "uv",
+                "run",
+                "--python",
+                PYTHON_VERSION,
+                "pytest",
+                "--strict-markers",
+                "-x",
+                "-vv",
+                "-k",
+                "not simulation_smoke",
+                "-o",
+                "faulthandler_timeout=120",
+                node_id,
+            ],
             cwd=python_root,
             env=env,
             label=f"run serial gate {node_id}",
@@ -409,10 +494,20 @@ def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, obj
 def run_remaining_gates(python_root: Path, env: dict[str, str]) -> None:
     smoke_env = dict(env)
     smoke_env["TMPDIR"] = "/dev/shm"
-    run(["timeout", "60s", "uv", "run", "pytest", "tests/sim", "-k", "smoke", "-q", "-s"], cwd=python_root, env=smoke_env, label="run seeded simulation smoke")
-    run(["uv", "run", "ruff", "check", "."], cwd=python_root, env=env, label="run Python static lint")
-    run(["uv", "run", "ty", "check", "--extra-search-path", "tests"], cwd=python_root, env=env, label="run Python type check")
-    run(["uv", "run", "--no-project", "python", "scripts/install_matrix.py"], cwd=python_root, env=env, label="verify isolated install matrix")
+    run(
+        ["timeout", "60s", "uv", "run", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "tests/sim", "-k", "smoke", "-q", "-s"],
+        cwd=python_root,
+        env=smoke_env,
+        label="run seeded simulation smoke",
+    )
+    run(["uv", "run", "--python", PYTHON_VERSION, "ruff", "check", "."], cwd=python_root, env=env, label="run Python static lint")
+    run(["uv", "run", "--python", PYTHON_VERSION, "ty", "check", "src"], cwd=python_root, env=env, label="run Python type check")
+    run(
+        ["uv", "run", "--python", PYTHON_VERSION, "--no-project", "python", "scripts/install_matrix.py"],
+        cwd=python_root,
+        env=env,
+        label="verify isolated install matrix",
+    )
 
 
 def write_summary(contract_root: Path, contract_sha: str, python_sha: str, digest: str, plan: dict[str, object]) -> None:
@@ -485,12 +580,32 @@ def main() -> int:
         raise GateError("--ci and --start-postgres are mutually exclusive")
     if args.trigger_ci and args.allow_dirty:
         raise GateError("--trigger-ci requires clean Contract and Python worktrees")
+    if args.record_verified and args.github_ref != "main":
+        raise GateError("--record-verified requires --github-ref main")
+    if args.ci and args.expected_plan_sha is None:
+        raise GateError("--ci requires --expected-plan-sha")
+    if args.expected_plan_sha is not None and not PLAN_SHA.fullmatch(args.expected_plan_sha):
+        raise GateError("--expected-plan-sha must be a complete 64-character lowercase SHA-256 digest")
     check_revision(contract_root, args.contract_sha, "Contract", allow_dirty=args.allow_dirty)
     check_revision(python_root, args.python_sha, "Python", allow_dirty=args.allow_dirty)
     for command in ("git", "node", "psql", "uv", "timeout"):
         require_command(command)
     env = os.environ.copy()
-    env.update({"UV_NO_SOURCES": "1", "VV_AGENT_RUN_LIVE_TESTS": "0", "PYTEST_SHARDS": str(PYTEST_SHARDS), "PYTHONPATH": str(python_root)})
+    env.update(
+        {
+            "UV_NO_SOURCES": "1",
+            "UV_PYTHON": PYTHON_VERSION,
+            "VV_AGENT_RUN_LIVE_TESTS": "0",
+            "VV_AGENT_CONTRACT_SOURCE": str(contract_root),
+            "PYTEST_SHARDS": str(PYTEST_SHARDS),
+            "PYTHONPATH": str(python_root),
+            "TMPDIR": "/tmp",
+        }
+    )
+    python312 = resolve_python312(cwd=contract_root, env=env)
+    if args.trigger_ci:
+        check_remote_revision(contract_root, args.contract_sha, "Contract revision", env=env)
+        check_remote_revision(python_root, args.python_sha, "Python revision", env=env)
     if args.start_postgres:
         postgres_context = LocalPostgres(env)
     else:
@@ -506,13 +621,13 @@ def main() -> int:
         if postgres_context is not None:
             env = postgres_context.__enter__()
         probe_postgres(env, cwd=contract_root)
-        artifact = contract_checks(contract_root, env, args.contract_sha, artifact_root)
-        python_preflight(contract_root, python_root, artifact, env)
+        artifact = contract_checks(contract_root, env, args.contract_sha, artifact_root, python312)
+        python_preflight(contract_root, python_root, artifact, env, python312)
         historical_root = env.pop("_VV_AGENT_HISTORICAL_ROOT", None)
         plan = test_plan(python_root, env)
         digest = plan_digest(plan)
         log(f"pytest plan digest: {digest}")
-        if args.expected_plan_sha and digest != args.expected_plan_sha:
+        if args.expected_plan_sha is not None and digest != args.expected_plan_sha:
             raise GateError(f"pytest plan digest {digest} does not match local preflight {args.expected_plan_sha}")
         if args.plan_file:
             args.plan_file.parent.mkdir(parents=True, exist_ok=True)

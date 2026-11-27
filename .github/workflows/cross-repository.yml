@@ -24,6 +24,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: cross-repository-conformance-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   conformance:
     runs-on: ubuntu-latest
@@ -44,14 +48,28 @@ jobs:
           --health-retries 5
     env:
       UV_NO_SOURCES: "1"
+      UV_PYTHON: "3.12"
       VV_AGENT_RUN_LIVE_TESTS: "0"
       PYTEST_SHARDS: "4"
       PYTHONPATH: ${{ github.workspace }}/vv-agent
+      VV_AGENT_CONTRACT_SOURCE: ${{ github.workspace }}/contract
       PGHOST: 127.0.0.1
       PGUSER: vv_agent
       PGPASSWORD: vv_agent_test
       PGDATABASE: vv_agent_test
     steps:
+      - name: Validate dispatch inputs
+        shell: bash
+        env:
+          CONTRACT_SHA: ${{ inputs.contract_sha }}
+          PYTHON_SHA: ${{ inputs.python_sha }}
+          PREFLIGHT_PLAN_SHA: ${{ inputs.preflight_plan_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CONTRACT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PYTHON_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PREFLIGHT_PLAN_SHA" =~ ^[0-9a-f]{64}$ ]]
+
       - name: Checkout contract
         uses: actions/checkout@v6
         with:
@@ -91,7 +109,7 @@ jobs:
           PGPORT: ${{ job.services.postgres.ports['5432'] }}
           VV_AGENT_TEST_POSTGRES_DSN: postgresql://vv_agent:vv_agent_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vv_agent_test
         run: |
-          python3 contract/scripts/cross_repository_conformance.py \
+          python3.12 contract/scripts/cross_repository_conformance.py \
             --ci \
             --contract-root contract \
             --python-root vv-agent \
@@ -104,13 +122,14 @@ jobs:
         if: always()
         shell: bash
         run: |
+          set -u
           {
             echo "## Cross-repository conformance evidence"
             echo
-            echo "- Contract: \`$(git -C contract rev-parse HEAD)\`"
-            echo "- Python: \`$(git -C vv-agent rev-parse HEAD)\`"
+            if [[ -d contract/.git ]]; then echo "- Contract: \`$(git -C contract rev-parse HEAD)\`"; fi
+            if [[ -d vv-agent/.git ]]; then echo "- Python: \`$(git -C vv-agent rev-parse HEAD)\`"; fi
             echo "- Preflight plan: \`${{ inputs.preflight_plan_sha }}\`"
-            echo "- Fixture manifest: \`$(sha256sum contract/fixtures/SHA256SUMS | cut -d' ' -f1)\`"
+            if [[ -f contract/fixtures/SHA256SUMS ]]; then echo "- Fixture manifest: \`$(sha256sum contract/fixtures/SHA256SUMS | cut -d' ' -f1)\`"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Update verified support matrix

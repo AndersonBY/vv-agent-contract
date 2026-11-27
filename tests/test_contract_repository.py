@@ -116,7 +116,7 @@ class ContractRepositoryTests(unittest.TestCase):
             "CROSS_HISTORY",
         ):
             self.assertNotIn(removed, workflow)
-        for command in ('"uv", "run", "pytest"', '"uv", "run", "ruff", "check"', '"uv", "run", "ty", "check"'):
+        for command in ('"uv", "run",', '"pytest"', '"ruff", "check"', '"ty", "check"'):
             self.assertIn(command, runner)
         self.assertIn("check", runner)
         self.assertIn("--source", runner)
