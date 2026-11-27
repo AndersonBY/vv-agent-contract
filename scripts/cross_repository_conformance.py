@@ -578,6 +578,10 @@ def main() -> int:
     python_root = args.python_root.resolve()
     if args.ci and args.start_postgres:
         raise GateError("--ci and --start-postgres are mutually exclusive")
+    if args.ci and args.allow_dirty:
+        raise GateError("--ci cannot use --allow-dirty")
+    if args.ci and args.trigger_ci:
+        raise GateError("--ci cannot trigger another conformance workflow")
     if args.trigger_ci and args.allow_dirty:
         raise GateError("--trigger-ci requires clean Contract and Python worktrees")
     if args.record_verified and args.github_ref != "main":
