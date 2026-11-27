@@ -170,6 +170,8 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertIn('POSTGRES_SHM_SIZE = "1g"', runner)
         self.assertIn('"--shm-size"', runner)
         self.assertIn('"127.0.0.1::5432"', runner)
+        self.assertIn('smoke_env["VV_AGENT_SIM_WORKERS"] = "20"', runner)
+        self.assertIn('"timeout", "90s"', runner)
         self.assertIn("--shm-size=1g", workflow)
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
         self.assertNotIn("redis", workflow.lower())
