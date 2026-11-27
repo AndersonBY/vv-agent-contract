@@ -168,6 +168,7 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertIn('"psql", "-AtX"', runner)
         self.assertIn('POSTGRES_IMAGE = "postgres:17"', runner)
         self.assertIn('POSTGRES_SHM_SIZE = "1g"', runner)
+        self.assertIn('"--shm-size"', runner)
         self.assertIn('"127.0.0.1::5432"', runner)
         self.assertIn("--shm-size=1g", workflow)
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
