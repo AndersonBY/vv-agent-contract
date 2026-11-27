@@ -387,7 +387,7 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
             raise GateError(f"pytest shard {shard} failed with exit code {status}")
 
 
-def run_serial_gates(python_root: Path, env: dict[str, str]) -> None:
+def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, object]) -> None:
     for index, path in enumerate(SERIAL_FILES):
         run(
             ["uv", "run", "pytest", "-x", "-vv", "-k", "not simulation_smoke", "-o", "faulthandler_timeout=120", path],
@@ -395,7 +395,9 @@ def run_serial_gates(python_root: Path, env: dict[str, str]) -> None:
             env=env,
             label=f"run serial gate {index + 1}/{len(SERIAL_FILES)} {path}",
         )
-    for node_id in SERIAL_NODE_IDS:
+    serial_node_ids = plan["serial_node_ids"]
+    assert isinstance(serial_node_ids, list)
+    for node_id in serial_node_ids:
         run(
             ["uv", "run", "pytest", "-x", "-vv", "-k", "not simulation_smoke", "-o", "faulthandler_timeout=120", node_id],
             cwd=python_root,
@@ -518,7 +520,7 @@ def main() -> int:
         if args.plan_only:
             return 0
         run_parallel_shards(python_root, env, plan, log_root)
-        run_serial_gates(python_root, env)
+        run_serial_gates(python_root, env, plan)
         run_remaining_gates(python_root, env)
         write_summary(contract_root, args.contract_sha, args.python_sha, digest, plan)
         log(f"local-equivalent conformance passed for Contract {args.contract_sha} and Python {args.python_sha}")
