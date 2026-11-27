@@ -43,6 +43,7 @@ SERIAL_FILES = (
     "tests/session/test_model_rejection_retry_policy.py",
     "tests/session/test_session_kernel_fixtures.py",
     "tests/session/test_tools_control_parity.py",
+    "tests/session/test_children.py",
     "tests/session/test_w4_cursor_worker.py",
     "tests/session/test_recovery_matrix.py",
     "tests/test_agent_as_tool_scope.py",
