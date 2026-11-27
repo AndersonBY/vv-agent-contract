@@ -500,7 +500,7 @@ def run_remaining_gates(python_root: Path, env: dict[str, str]) -> None:
     smoke_env["TMPDIR"] = "/dev/shm"
     smoke_env["VV_AGENT_SIM_WORKERS"] = "20"
     run(
-        ["timeout", "90s", "uv", "run", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "tests/sim", "-k", "smoke", "-q", "-s"],
+        ["timeout", "90s", "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "tests/sim", "-k", "smoke", "-q", "-s"],
         cwd=python_root,
         env=smoke_env,
         label="run seeded simulation smoke",
