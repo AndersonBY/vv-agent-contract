@@ -224,14 +224,25 @@ class LocalPostgres:
 
 def probe_postgres(env: dict[str, str], *, cwd: Path) -> None:
     result = output(
-        ["psql", "-AtX", "-c", "SELECT current_user || '|' || current_database()"],
+        [
+            "psql",
+            "-AtX",
+            "-c",
+            "SELECT current_user || '|' || current_database() || '|' || current_setting('server_version_num')",
+        ],
         cwd=cwd,
         env=env,
         label="probe PostgreSQL TCP service",
     ).strip()
-    expected = f"{POSTGRES_USER}|{POSTGRES_DATABASE}"
-    if result != expected:
-        raise GateError(f"PostgreSQL identity is {result!r}, expected {expected!r}")
+    expected_prefix = f"{POSTGRES_USER}|{POSTGRES_DATABASE}|"
+    if not result.startswith(expected_prefix):
+        raise GateError(f"PostgreSQL identity is {result!r}, expected {expected_prefix}<version>")
+    try:
+        version_num = int(result.removeprefix(expected_prefix))
+    except ValueError as exc:
+        raise GateError(f"PostgreSQL server version is malformed: {result!r}") from exc
+    if not 170000 <= version_num < 180000:
+        raise GateError(f"PostgreSQL server version is {version_num}, expected PostgreSQL 17")
 
 
 def contract_checks(
@@ -409,13 +420,14 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
         handle.close()
         processes.append((shard, process, log_path))
         log(f"started pytest shard {shard} with {len(nodes)} test nodes")
+    all_processes = tuple(processes)
     failed: tuple[int, int, Path] | None = None
 
     def terminate_running() -> None:
-        for _shard, process, _log_path in processes:
+        for _shard, process, _log_path in all_processes:
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
-        for _shard, process, _log_path in processes:
+        for _shard, process, _log_path in all_processes:
             if process.poll() is None:
                 process.wait()
 
@@ -430,10 +442,7 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
                     failed = (shard, status, log_path)
                     break
             if failed is not None:
-                for _shard, process, _log_path in remaining:
-                    os.killpg(process.pid, signal.SIGTERM)
-                for _shard, process, _log_path in remaining:
-                    process.wait()
+                terminate_running()
                 break
             processes = remaining
             if processes:

@@ -12,12 +12,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "clients"))
 import contract_snapshot  # noqa: E402
 import contractctl  # noqa: E402
+import cross_repository_conformance  # noqa: E402
 import record_adoption  # noqa: E402
 
 
@@ -165,7 +167,8 @@ class ContractRepositoryTests(unittest.TestCase):
             "VV_AGENT_TEST_POSTGRES_DSN:",
         ):
             self.assertIn(required, workflow)
-        self.assertIn('"psql", "-AtX"', runner)
+        self.assertIn('"psql",', runner)
+        self.assertIn('"-AtX",', runner)
         self.assertIn('POSTGRES_IMAGE = "postgres:17"', runner)
         self.assertIn('POSTGRES_SHM_SIZE = "1g"', runner)
         self.assertIn('"--shm-size"', runner)
@@ -176,6 +179,44 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertIn("--shm-size=1g", workflow)
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
         self.assertNotIn("redis", workflow.lower())
+
+    def test_parallel_gate_terminates_all_later_shards_after_failure(self) -> None:
+        class FakeProcess:
+            def __init__(self, pid: int, exit_code: int | None):
+                self.pid = pid
+                self.exit_code = exit_code
+                self.waited = False
+
+            def poll(self):
+                return self.exit_code
+
+            def wait(self):
+                self.waited = True
+                self.exit_code = -15
+                return self.exit_code
+
+        all_processes = [FakeProcess(101, 1), FakeProcess(102, None), FakeProcess(103, None)]
+        processes = list(all_processes)
+        killed: list[int] = []
+
+        def popen(*_args, **_kwargs):
+            return processes.pop(0)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with (
+                mock.patch.object(cross_repository_conformance.subprocess, "Popen", side_effect=popen),
+                mock.patch.object(cross_repository_conformance.os, "killpg", side_effect=lambda pid, _signal: killed.append(pid)),
+            ):
+                with self.assertRaises(cross_repository_conformance.GateError):
+                    cross_repository_conformance.run_parallel_shards(
+                        Path(temporary),
+                        {},
+                        {"assignments": [["tests/a"], ["tests/b"], ["tests/c"]]},
+                        Path(temporary),
+                    )
+
+        self.assertEqual(killed, [102, 103])
+        self.assertTrue(all(process.waited for process in all_processes[1:]))
 
     def test_live_contract_validates(self) -> None:
         report = contractctl.validate_contract(ROOT)
