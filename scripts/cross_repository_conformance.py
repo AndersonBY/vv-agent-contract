@@ -103,6 +103,48 @@ def require_command(name: str) -> None:
         raise GateError(f"required command is unavailable: {name}")
 
 
+def conformance_env() -> dict[str, str]:
+    """Build the test environment shared by local and Actions runs.
+
+    Developer shell settings such as PYTEST_ADDOPTS can silently change test
+    collection or execution.  Actions does not provide those settings, so
+    strip the known pytest/plugin overrides before adding the workflow values.
+    """
+
+    env = os.environ.copy()
+    for name in (
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+        "PYTHONPATH",
+        "VV_AGENT_TEST_POSTGRES_DSN",
+        "PGHOST",
+        "PGPORT",
+        "PGUSER",
+        "PGPASSWORD",
+        "PGDATABASE",
+    ):
+        env.pop(name, None)
+    env.update(
+        {
+            "CI": "true",
+            "UV_NO_SOURCES": "1",
+            "UV_PYTHON": PYTHON_VERSION,
+            "VV_AGENT_RUN_LIVE_TESTS": "0",
+            "PYTEST_SHARDS": str(PYTEST_SHARDS),
+            "TMPDIR": "/tmp",
+        }
+    )
+    return env
+
+
+def verify_node22(*, cwd: Path, env: dict[str, str]) -> None:
+    version = output(["node", "--version"], cwd=cwd, env=env, label="verify Node.js 22").strip()
+    match = re.fullmatch(r"v(\d+)(?:\.\d+){0,2}", version)
+    if match is None or match.group(1) != "22":
+        raise GateError(f"Node.js version is {version!r}, expected major version 22")
+
+
 def resolve_python312(*, cwd: Path, env: dict[str, str]) -> str:
     executable = output(["uv", "python", "find", PYTHON_VERSION], cwd=cwd, env=env, label="resolve Python 3.12")
     executable = executable.strip()
@@ -242,7 +284,10 @@ def probe_postgres(env: dict[str, str], *, cwd: Path) -> None:
     except ValueError as exc:
         raise GateError(f"PostgreSQL server version is malformed: {result!r}") from exc
     if not 170000 <= version_num < 180000:
-        raise GateError(f"PostgreSQL server version is {version_num}, expected PostgreSQL 17")
+        raise GateError(
+            f"PostgreSQL server version is {version_num}, expected PostgreSQL 17 "
+            "from the CI postgres:17 service. Use --start-postgres locally to reproduce it."
+        )
 
 
 def contract_checks(
@@ -608,18 +653,14 @@ def main() -> int:
     check_revision(python_root, args.python_sha, "Python", allow_dirty=args.allow_dirty)
     for command in ("git", "node", "psql", "uv", "timeout"):
         require_command(command)
-    env = os.environ.copy()
+    env = conformance_env()
     env.update(
         {
-            "UV_NO_SOURCES": "1",
-            "UV_PYTHON": PYTHON_VERSION,
-            "VV_AGENT_RUN_LIVE_TESTS": "0",
             "VV_AGENT_CONTRACT_SOURCE": str(contract_root),
-            "PYTEST_SHARDS": str(PYTEST_SHARDS),
             "PYTHONPATH": str(python_root),
-            "TMPDIR": "/tmp",
         }
     )
+    verify_node22(cwd=contract_root, env=env)
     python312 = resolve_python312(cwd=contract_root, env=env)
     if args.trigger_ci:
         check_remote_revision(contract_root, args.contract_sha, "Contract revision", env=env)

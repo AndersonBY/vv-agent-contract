@@ -180,6 +180,41 @@ class ContractRepositoryTests(unittest.TestCase):
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
         self.assertNotIn("redis", workflow.lower())
 
+    def test_local_environment_matches_actions_defaults(self) -> None:
+        with mock.patch.dict(
+            cross_repository_conformance.os.environ,
+            {
+                "PYTEST_ADDOPTS": "-x",
+                "PYTEST_PLUGINS": "local_plugin",
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                "PGPORT": "5432",
+                "VV_AGENT_TEST_POSTGRES_DSN": "postgresql://stale",
+            },
+            clear=False,
+        ):
+            env = cross_repository_conformance.conformance_env()
+
+        for name in (
+            "PYTEST_ADDOPTS",
+            "PYTEST_PLUGINS",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+            "PGPORT",
+            "VV_AGENT_TEST_POSTGRES_DSN",
+        ):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["CI"], "true")
+        self.assertEqual(env["UV_NO_SOURCES"], "1")
+        self.assertEqual(env["VV_AGENT_RUN_LIVE_TESTS"], "0")
+
+    def test_node_version_gate_requires_major_22(self) -> None:
+        with mock.patch.object(
+            cross_repository_conformance,
+            "output",
+            return_value="v21.7.0\n",
+        ):
+            with self.assertRaisesRegex(cross_repository_conformance.GateError, "major version 22"):
+                cross_repository_conformance.verify_node22(cwd=ROOT, env={})
+
     def test_parallel_gate_terminates_all_later_shards_after_failure(self) -> None:
         class FakeProcess:
             def __init__(self, pid: int, exit_code: int | None):
