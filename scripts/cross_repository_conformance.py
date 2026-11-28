@@ -103,7 +103,7 @@ def require_command(name: str) -> None:
         raise GateError(f"required command is unavailable: {name}")
 
 
-def conformance_env() -> dict[str, str]:
+def conformance_env(*, postgres_dsn: str | None = None) -> dict[str, str]:
     """Build the test environment shared by local and Actions runs.
 
     Developer shell settings such as PYTEST_ADDOPTS can silently change test
@@ -135,6 +135,8 @@ def conformance_env() -> dict[str, str]:
             "TMPDIR": "/tmp",
         }
     )
+    if postgres_dsn is not None:
+        env["VV_AGENT_TEST_POSTGRES_DSN"] = postgres_dsn
     return env
 
 
@@ -653,7 +655,8 @@ def main() -> int:
     check_revision(python_root, args.python_sha, "Python", allow_dirty=args.allow_dirty)
     for command in ("git", "node", "psql", "uv", "timeout"):
         require_command(command)
-    env = conformance_env()
+    requested_dsn = args.postgres_dsn or os.environ.get("VV_AGENT_TEST_POSTGRES_DSN")
+    env = conformance_env(postgres_dsn=requested_dsn)
     env.update(
         {
             "VV_AGENT_CONTRACT_SOURCE": str(contract_root),
@@ -668,7 +671,7 @@ def main() -> int:
     if args.start_postgres:
         postgres_context = LocalPostgres(env)
     else:
-        dsn = args.postgres_dsn or env.get("VV_AGENT_TEST_POSTGRES_DSN")
+        dsn = env.get("VV_AGENT_TEST_POSTGRES_DSN")
         if not dsn:
             raise GateError("provide --postgres-dsn or VV_AGENT_TEST_POSTGRES_DSN")
         env = postgres_env(dsn, env)

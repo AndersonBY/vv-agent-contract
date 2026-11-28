@@ -205,6 +205,13 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertEqual(env["CI"], "true")
         self.assertEqual(env["UV_NO_SOURCES"], "1")
         self.assertEqual(env["VV_AGENT_RUN_LIVE_TESTS"], "0")
+        explicit_dsn = "postgresql://vv_agent:vv_agent_test@127.0.0.1:5432/vv_agent_test"
+        self.assertEqual(
+            cross_repository_conformance.conformance_env(postgres_dsn=explicit_dsn)[
+                "VV_AGENT_TEST_POSTGRES_DSN"
+            ],
+            explicit_dsn,
+        )
 
     def test_node_version_gate_requires_major_22(self) -> None:
         with mock.patch.object(
@@ -214,6 +221,29 @@ class ContractRepositoryTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(cross_repository_conformance.GateError, "major version 22"):
                 cross_repository_conformance.verify_node22(cwd=ROOT, env={})
+
+    def test_local_postgres_starts_with_docker_run(self) -> None:
+        starter = cross_repository_conformance.LocalPostgres({})
+        with (
+            mock.patch.object(cross_repository_conformance, "require_command"),
+            mock.patch.object(cross_repository_conformance, "run") as run_command,
+            mock.patch.object(
+                cross_repository_conformance,
+                "output",
+                return_value="127.0.0.1:55432\n",
+            ),
+            mock.patch.object(
+                cross_repository_conformance.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0),
+            ),
+        ):
+            starter.__enter__()
+
+        docker_command = run_command.call_args.args[0]
+        self.assertEqual(docker_command[:2], ["docker", "run"])
+        self.assertNotEqual(docker_command[:2], ["docker", "docker"])
+        self.assertIn(cross_repository_conformance.POSTGRES_IMAGE, docker_command)
 
     def test_parallel_gate_terminates_all_later_shards_after_failure(self) -> None:
         class FakeProcess:
