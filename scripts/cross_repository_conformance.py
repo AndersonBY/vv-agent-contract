@@ -133,6 +133,8 @@ def conformance_env(*, postgres_dsn: str | None = None) -> dict[str, str]:
             "VV_AGENT_RUN_LIVE_TESTS": "0",
             "PYTEST_SHARDS": str(PYTEST_SHARDS),
             "TMPDIR": "/tmp",
+            # Spawned workers can change TMPDIR. Keep verified vocabularies available to all of them.
+            "TIKTOKEN_CACHE_DIR": str(Path.home() / ".cache" / "vv-agent-conformance" / "tiktoken"),
         }
     )
     if postgres_dsn is not None:
@@ -350,6 +352,15 @@ def python_preflight(
         label="verify published contract artifact",
     )
     run(["uv", "sync", "--locked", "--dev", "--extra", "s3"], cwd=python_root, env=env, label="install locked Python gate dependencies")
+    run(
+        [
+            "timeout", "90s", "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python", "-c",
+            "from tiktoken import get_encoding\nfor name in ('cl100k_base', 'o200k_base'):\n    get_encoding(name)",
+        ],
+        cwd=python_root,
+        env=env,
+        label="load hash-checked tokenizer vocabularies before timed tests",
+    )
     historical_root = Path(tempfile.mkdtemp(prefix=f"vv-agent-{HISTORICAL_READER_VERSION}-", dir=os.environ.get("RUNNER_TEMP")))
     try:
         run(["uv", "venv", "--python", PYTHON_VERSION, str(historical_root)], cwd=python_root, env=env, label="create historical compatibility environment")
