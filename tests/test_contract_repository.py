@@ -190,6 +190,19 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertEqual(smoke.kwargs["label"], "run seeded simulation smoke")
         self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_SEEDS"], "1000")
 
+    def test_install_matrix_uses_the_selected_checkout_lock(self) -> None:
+        env = {"UV_NO_SOURCES": "1"}
+        with mock.patch.object(cross_repository_conformance, "run") as execute:
+            cross_repository_conformance.run_install_matrix(ROOT, env)
+        export, matrix = execute.call_args_list
+        for flag in ("--locked", "--no-dev", "--all-extras", "--no-emit-project"):
+            self.assertIn(flag, export.args[0])
+        self.assertEqual(matrix.kwargs["env"]["UV_CONSTRAINT"], export.args[0][-1])
+        self.assertEqual(matrix.args[0][-2:], [
+            "--build-constraints", str(ROOT / "scripts/wheel-build.requirements.txt"),
+        ])
+        self.assertNotIn("UV_CONSTRAINT", env)
+
     def test_wait_paging_plan_distributes_only_sqlite_paging_nodes(self) -> None:
         runner = cross_repository_conformance
         wait_file = "tests/session/test_local_wait_declarations.py"

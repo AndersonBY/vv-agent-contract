@@ -573,6 +573,29 @@ def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, obj
         )
 
 
+def run_install_matrix(python_root: Path, env: dict[str, str]) -> None:
+    with tempfile.TemporaryDirectory(prefix="vv-agent-wheel-constraints-") as directory:
+        constraints = str(Path(directory) / "requirements.txt")
+        run(
+            [
+                "uv", "export", "--locked", "--python", PYTHON_VERSION, "--no-dev",
+                "--all-extras", "--no-emit-project", "--quiet", "--output-file", constraints,
+            ],
+            cwd=python_root,
+            env=env,
+            label="export locked wheel dependencies",
+        )
+        run(
+            [
+                "uv", "run", "--python", PYTHON_VERSION, "--no-project", "python", "scripts/install_matrix.py",
+                "--build-constraints", str(Path(__file__).with_name("wheel-build.requirements.txt").resolve()),
+            ],
+            cwd=python_root,
+            env={**env, "UV_CONSTRAINT": constraints},
+            label="verify isolated install matrix",
+        )
+
+
 def run_remaining_gates(python_root: Path, env: dict[str, str]) -> None:
     smoke_env = dict(env)
     smoke_env["TMPDIR"] = "/dev/shm"
@@ -584,12 +607,7 @@ def run_remaining_gates(python_root: Path, env: dict[str, str]) -> None:
         env=smoke_env,
         label="run seeded simulation smoke",
     )
-    run(
-        ["uv", "run", "--python", PYTHON_VERSION, "--no-project", "python", "scripts/install_matrix.py"],
-        cwd=python_root,
-        env=env,
-        label="verify isolated install matrix",
-    )
+    run_install_matrix(python_root, env)
 
 
 def write_summary(contract_root: Path, contract_sha: str, python_sha: str, digest: str, plan: dict[str, object]) -> None:

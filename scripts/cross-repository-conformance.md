@@ -18,6 +18,11 @@ uv run --no-project --python "$(cat scripts/.python-version)" python scripts/cro
 The runner checks the release artifact, locked dependencies, interpreters,
 database, static checks and collected node IDs before executing the shards,
 serial gates, simulation smoke and install matrix. Use `--plan-only` to inspect collection.
+The cross-repository install matrix builds with the backend pinned in
+`scripts/wheel-build.requirements.txt` and constrains wheel dependencies to the
+selected Python checkout's `uv.lock`. The wheel metadata still selects the
+dependencies installed for each extra. The standalone Python install matrix
+resolves packages against the index using the wheel metadata alone.
 For a release run, push the selected commits and add `--trigger-ci` to the
 local command. After every local gate succeeds, it dispatches the same commits
 and plan digest to Actions. Use `--github-ref` to select the branch containing
