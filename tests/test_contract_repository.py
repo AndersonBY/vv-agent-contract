@@ -213,6 +213,32 @@ class ContractRepositoryTests(unittest.TestCase):
             explicit_dsn,
         )
 
+    def test_python_preflight_syncs_the_historical_reader_lock(self) -> None:
+        env: dict[str, str] = {}
+        with tempfile.TemporaryDirectory() as temporary:
+            python_root = Path(temporary)
+            with (
+                mock.patch.dict(
+                    cross_repository_conformance.os.environ, {"RUNNER_TEMP": temporary}
+                ),
+                mock.patch.object(cross_repository_conformance, "locked_artifact_url"),
+                mock.patch.object(cross_repository_conformance, "run") as run_command,
+            ):
+                cross_repository_conformance.python_preflight(
+                    ROOT, python_root, python_root / "contract.zip", env, "python3.12"
+                )
+
+        lock = ROOT / "scripts/historical-reader.requirements.txt"
+        self.assertIn("vv-agent[postgres]==0.36.0", lock.read_text(encoding="utf-8"))
+        commands = [call.args[0] for call in run_command.call_args_list]
+        self.assertIn(
+            [
+                "uv", "pip", "sync", "--python", env["VV_AGENT_0360_PYTHON"],
+                "--require-hashes", "--only-binary", ":all:", str(lock),
+            ],
+            commands,
+        )
+
     def test_node_version_gate_requires_major_22(self) -> None:
         with mock.patch.object(
             cross_repository_conformance,

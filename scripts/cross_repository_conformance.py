@@ -355,7 +355,11 @@ def python_preflight(
         run(["uv", "venv", "--python", PYTHON_VERSION, str(historical_root)], cwd=python_root, env=env, label="create historical compatibility environment")
         historical_python = historical_root / "bin" / "python"
         run(
-            ["uv", "pip", "install", "--python", str(historical_python), f"vv-agent[postgres]=={HISTORICAL_READER_VERSION}"],
+            [
+                "uv", "pip", "sync", "--python", str(historical_python),
+                "--require-hashes", "--only-binary", ":all:",
+                str(contract_root / "scripts/historical-reader.requirements.txt"),
+            ],
             cwd=python_root,
             env=env,
             label=f"install historical compatibility reader {HISTORICAL_READER_VERSION}",
