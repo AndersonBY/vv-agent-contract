@@ -20,6 +20,31 @@ evidence/docs without observable change. These labels do not promise old-wire
 reading. Each implementation pins an exact version/revision/artifact and manifest;
 consumers needing an older behavior pin its release.
 
+### Feature levels inside one major
+
+Within one storage major, a change MAY add an optional field, enum value or record
+kind only when it is assigned a `feature_level` and the canonical fixture states
+its absent/default behavior. A current reader MUST read unchanged old data without
+conversion. A worker MUST NOT decode, claim or write a session whose required level
+is above its advertised support set. New fields remain closed to old readers, so an
+unknown field still rejects; a worker only accepts a high-level shape after
+publishing that level. The default of every optional addition reproduces behavior
+from before the addition. Changing the meaning, nullability, identity, digest input
+or validation of an existing field still requires a new major. Allocating
+`feature_level` in a canonical shape does not claim an implementation has adopted
+it.
+
+An envelope's `feature_level` is a format requirement; a nested
+`SessionRequirements.level` is routing semantics and cannot lower it. A session's
+format floor is the monotonic maximum of its persisted record and every currently
+stored, unconsumed inbox envelope level, including future-unavailable or otherwise
+non-ready items. A consumed item remains represented by its persisted
+`input_applied` record; an unconsumed item remains part of the floor until consumed.
+A level-2 container therefore remains level 2 even when its nested requirements
+level is 1. The existing session routing-cache `level` records the maximum of this
+format floor and applicable routing requirement levels in the same single column;
+no second floor field, decoder or implementation profile is added.
+
 30.0.0 replaces the closed model/list response and selects App Server v4. New
 context/read and compact/start methods alone would be minor additions. There is
 no record, inbox or SQL store boundary.
@@ -80,10 +105,10 @@ captured-prefix reads. It is a major behavior release without a record, inbox,
 SQL, public API inventory or wire version change.
 
 Python alone is required. Contract 31.0.0 was verified for Python 0.30.0;
-`support-matrix.json` owns the current adoption status. The current contract is
-39.0.0 with local real-producer diagnostic evidence; immutable
-publication/lock/snapshot, required Python full gates and central adoption are
-pending.
+`support-matrix.json` owns the current adoption status. Contract 41.0.1 refreshes
+the S1 producer evidence for the 41.0.0 worker-routing and execution allocations.
+Python adoption requires an exact release pin and the central producer and full
+implementation gates.
 Contract 32.1.1 was published and adopted on 2026-11-03 (PRs #46 and #47).
 Rust is frozen at verified 23.0.0 / 0.21.x.
 New Python verification cannot claim newer Rust support. The complete frozen
@@ -191,3 +216,98 @@ Rust remains frozen at 23.0.0 / 0.21.x with its existing verified baseline.
 39.0.0 includes a real Python diagnostic capture and its regenerated fixture
 manifest. Required implementation full gates, immutable publication and central
 adoption remain outstanding; this is not a verified 39.0.0 release. See [release notes](release-39.0.0.md).
+
+## 40.0.0 trusted storage S1 allocation
+
+This major replaces the session storage discriminators with `"S1"` and
+`feature_level=1`. It changes the record and inbox envelopes, so record 1, inbox
+3 and every earlier wire reject without a decoder. SQL table layout, PostgreSQL
+RLS and Python symbol spelling remain outside the contract.
+
+The allocation adds Principal/actor, admission and input proof slots, frozen
+session requirements, policy/environment/usage/tokenizer binding slots, and closed
+ContentRef labels. Logical records contain reference-form C fields; record chaining
+is allocated separately as a storage envelope excluded from record identity.
+Unknown fields still reject. Null signed-proof slots mean explicit unsigned local
+mode, not silent fallback in signed deployment.
+
+No Python S1 producer, storage implementation or adoption is claimed. The frozen
+Rust entry remains 23.0.0 / 0.21.x. Worker support filtering, full policy/label
+propagation, execution-environment adoption, remaining producer/storage work and
+SQLite/PostgreSQL implementation remain later work. This repository contains
+synthetic allocation fixtures, not a Python S1 producer capture or adoption claim.
+See [release notes](release-40.0.0.md).
+
+## 41.0.0 W4 worker routing and W3 execution allocation
+
+This is a major behavior replacement, not an optional compatibility layer. Storage
+remains S1 with the existing set of columns and state machines: there is no DDL
+replacement, second drain, historical decoder, alias or shim. Feature level 1 keeps
+its current bytes and defaults. Level 2 adds a required typed
+`session_created.bootstrap` and required `requirements` on `user`, `follow_up` and
+`model_selection` inbox items. Those fields reject at level 1, and level 2 rejects
+for kinds outside that closed allocation.
+
+Level 3 is limited to existing `turn_started`, `op_planned`, `op_prepared` and
+`provider_evidence` shapes. It adds the frozen environment capability binding,
+stable execution identity, proposal/final command digests, and an encrypted
+authenticated provider lookup result
+defined in the [session kernel](session-kernel.md#w3-execution-identity-and-lookup).
+Level-1 and level-2 bytes remain unchanged. A level-2 worker or reader rejects a
+level-3 body before decode; a level-3 thin reader may decode without execution
+supports but cannot claim or dispatch. The synthetic W3 allocation does not add a
+record kind, storage layout, registry, proxy, ledger or parallel outcome enum.
+
+The existing `sk_session` routing group is recomputed at creation, turn start,
+input publication and turn end in the same transaction. Active turns use the frozen
+turn requirements plus applied/pending model-selection tags; idle turns use the
+complete queued-plus-ready-pending admission/start order, otherwise bootstrap or
+existing level-1 defaults.
+No active/next row, source sequence/digest copy, profile, registry or new queue is
+introduced. Workers are still filtered by the complete trusted supports catalog;
+the cache first records the trusted static conservative bound from immutable typed
+input and later the exact tags frozen by `turn_started`. Actual requirements must be
+a subset of that bound, use the same handler and not lower the level; overflow keeps
+the immutable bytes unchanged and exposes an unsatisfiable-bound configuration
+error without dispatch, a fabricated terminal or automatic retry. The producer has
+already queued the input before compilation, and existing controls cannot safely
+discard it; correcting the declaration requires a new session. No cancellation,
+supersession or replacement-input protocol is introduced. The cache may be a legal
+time projection after the last authenticated boundary of the complete captured
+proof source. Before epoch or lease grant, the locked claim validates that existing
+projection, then refreshes its clock and recomputes it. Signed capture time cannot
+precede `max(checkpoint.signed_ms, contributing input admission_signed_ms/received_ms)`;
+unsigned `created_ms` is not a lower-bound proof. The explicit weak no-signature mode
+trusts durable SQL metadata and ordering,
+but applies the same completeness, structural projection and future-availability
+rules. A source cut before bootstrap/source publication is incomplete. Any
+understatement or invalid pre-refresh projection rejects before epoch; no new
+persisted time, source or active/next field is introduced.
+Tool identities hash the complete registry-returned OpenAI function object rather
+than its parameters alone. Model identities hash each atomic resolved four-field
+binding and exclude endpoint lists; internal bindings are decomposed and reused
+model tags are deduplicated.
+Worker supports grant execution eligibility only. Authorized S1/level-compatible
+gateway, thin-client and projection readers do not need executor/model/tool supports;
+their existing tenant/Principal/RLS authorization and read-dependency gates remain
+unchanged. No reader registry or second permission protocol is introduced.
+
+The after-cycle hook accepts a bounded valid host-defined stop code for diagnosis,
+but the persisted S1 `stop.code` is closed to `host.policy_stop`, `host_stop`,
+`hook_stop` and `stopped`. A custom code is recorded as `host_stop`; the original
+`"code: message"` remains in the encrypted `error` C slot. This tightens an
+existing allocation without a new storage discriminator, migration or v42 release.
+No Rust support is claimed for the current boundary.
+
+`fixtures/worker_compatibility.json` and `fixtures/execution_worker_w3.json` are
+contract-allocation-only. They have no producer capture and are excluded from
+adoption evidence. Python producer capture and all implementation gates remain
+pending. Rust remains frozen at 23.0.0 / 0.21.x. See the
+[41.0.0 release allocation](release-41.0.0.md); Contract 41 is unreleased.
+
+B5 compaction source authority is deferred from 41.0.0. It would replace the
+preimage and validation of existing `context_compacted.source_digest` and
+`prefix_ids`/`tail_ids`; changing an existing field's digest input or validation
+requires a new major under this policy. The proposed replacement is specified for
+Contract 42 in [the B5 source authority proposal](contract-42-b5-source-authority.md).
+It is not a feature level, optional 41 shape or current producer requirement.

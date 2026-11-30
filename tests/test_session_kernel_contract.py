@@ -24,14 +24,22 @@ class SessionKernelContractTests(unittest.TestCase):
         cls.vectors = contractctl.load_json(
             ROOT / "fixtures/session_codec_vectors.json"
         )
+        cls.content_catalog = contractctl.load_json(
+            ROOT / "fixtures/session_content_catalog.json"
+        )
+        cls.capture = contractctl.load_json(ROOT / "fixtures" / session.S1_CONTENT_CAPTURE)
+        cls.content_catalog["contents"].update(cls.capture["contents"])
         cls.codec = session.Codec(ROOT, cls.vectors)
 
-    def record(self, kind: str) -> dict:
+    def hydrate(self, value):
+        return session.hydrate_content_refs(value, self.content_catalog)
+
+    def record(self, kind: str, *, level: int = 1) -> dict:
         return copy.deepcopy(
             next(
                 v["wire"]
                 for v in self.vectors["vectors"]
-                if v["type"] == "record" and v["wire"]["kind"] == kind
+                if v["type"] == "record" and v["wire"]["kind"] == kind and v["wire"]["feature_level"] == level
             )
         )
 
@@ -39,15 +47,453 @@ class SessionKernelContractTests(unittest.TestCase):
         report = session.validate_session_fixtures(ROOT)
         self.assertGreater(report["records"], 100)
         self.assertGreater(report["inbox_items"], 50)
-        self.assertEqual(report["codec_vectors"], 85)
-        self.assertEqual(report["invalid_vectors"], 84)
+        self.assertEqual(report["codec_vectors"], len(self.vectors["vectors"]))
+        invalid = contractctl.load_json(ROOT / "fixtures/session_invalid.json")
+        self.assertEqual(report["invalid_vectors"], len(invalid["vectors"]))
+        self.assertEqual(len(invalid["logical_vectors"]), 10)
+        self.assertEqual(report["storage_envelope_cases"], 6)
+        self.assertEqual(report["storage_lifecycle_cases"], 11)
+        self.assertEqual(report["trusted_negative_cases"], 26)
+        self.assertEqual(report["w3_identity_vectors"], 1)
+        self.assertEqual(report["w3_command_digest_vectors"], 1)
+        self.assertEqual(report["w3_lookup_results"], 4)
+        self.assertEqual(report["w3_invalid_cases"], 13)
+        self.assertEqual(report["w3_recovery_cases"], 5)
+
+    def test_s1_capture_checks_fixture_owners(self) -> None:
+        fixtures = ROOT / "fixtures"
+        documents = {
+            name: contractctl.load_json(fixtures / name)
+            for name in (
+                "session_codec_vectors.json",
+                "session_invalid.json",
+                "session_compaction.json",
+                "session_semantics.json",
+                session.S1_PROJECTION_CAPTURE,
+            )
+        }
+        streams = {
+            name: [json.loads(line) for line in (fixtures / name).read_text().splitlines()]
+            for name in ("session_records.jsonl", "session_inbox.jsonl")
+        }
+        documents[session.S1_CONTENT_CAPTURE] = copy.deepcopy(self.capture)
+        catalog = contractctl.load_json(fixtures / "session_content_catalog.json")
+        docs = copy.deepcopy(documents)
+        vector = next(v for v in docs["session_codec_vectors.json"]["vectors"] if v["type"] == "inbox")
+        vector["session_id"] += "-other"
+        with self.assertRaisesRegex(session.ValidationError, "S1 content owner mismatch"):
+            session.validate_content_catalog(ROOT, docs, streams, catalog)
+
+        first = documents[session.S1_PROJECTION_CAPTURE]["source_records"]["approval"][0]["wire"]
+        documents["unscoped.json"] = {"value": copy.deepcopy(first["payload"]["definition"])}
+        with self.assertRaisesRegex(session.ValidationError, "missing S1 fixture reference owner"):
+            session.validate_content_catalog(ROOT, documents, streams, catalog)
+
+        docs = copy.deepcopy(documents)
+        capture = docs[session.S1_CONTENT_CAPTURE]["contents"]
+        first = docs[session.S1_PROJECTION_CAPTURE]["source_records"]["approval"][0]["wire"]
+        reference = session.content_ref_entries(first)[0]
+        for entry in capture.values():
+            if entry["key_id"] == reference["key_id"]:
+                entry["tenant_id"] = "other"
+        with self.assertRaisesRegex(session.ValidationError, "S1 content owner mismatch"):
+            session.validate_content_catalog(ROOT, docs, streams, catalog)
+
+    def test_s1_capture_hydration_keeps_nested_owner(self) -> None:
+        catalog = copy.deepcopy(self.content_catalog)
+        contents = catalog["contents"]
+        root = self.record("turn_started")
+        parent_ref = root["payload"]["definition"]
+        parent = contents[parent_ref["content_id"]]
+        scope = (session.S1_CAPTURE_TENANT, root["session_id"])
+        self.assertIsInstance(session.hydrate_content_refs(parent_ref, catalog, scope=scope), dict)
+        other = next(v["wire"] for v in self.vectors["vectors"] if v["type"] == "record" and v["wire"]["kind"] == "turn_started" and v["session_id"] != scope[1])
+        parent["value"] = {"child": other["payload"]["definition"]}
+        with self.assertRaisesRegex(session.ValidationError, "S1 content owner mismatch"):
+            session.hydrate_content_refs(parent_ref, catalog, scope=scope)
+        synthetic = contractctl.load_json(ROOT / "fixtures/execution_worker_w3.json")
+        reference = next(ref for ref in session.content_ref_entries(synthetic) if ref["content_id"] in contents)
+        parent["value"] = {"child": {key: value for key, value in reference.items() if key != "path"}}
+        with self.assertRaisesRegex(session.ValidationError, "missing scoped S1 content"):
+            session.hydrate_content_refs(parent_ref, catalog, scope=scope)
+
+    def test_level_three_execution_shapes_are_closed_and_level_two_rejects(self) -> None:
+        turn = self.record("turn_started")
+        turn["feature_level"] = 3
+        environment = {
+            "descriptor": turn["payload"]["definition"],
+            "environment_id": "env-remote-1",
+            "generation": 7,
+            "isolation": "container",
+            "network": "none",
+            "enforces_network_policy": True,
+            "enforces_resource_limits": True,
+            "persistent": True,
+            "environment_capabilities": [
+                "command.execute",
+                "filesystem.workspace",
+                "network.deny",
+            ],
+            "capabilities_digest": "0" * 64,
+            "network_policy_ref_digest": "1" * 64,
+            "isolation_policy_ref_digest": "2" * 64,
+            "operational_policy": turn["payload"]["budget"],
+        }
+        environment["capabilities_digest"] = session.environment_capabilities_digest(
+            ROOT, environment
+        )
+        turn["payload"]["environment"] = environment
+        self.codec.validate(turn)
+
+        nullable_environment = copy.deepcopy(turn)
+        nullable_environment["payload"]["environment"]["capabilities_digest"] = None
+        self.codec.validate(nullable_environment)
+
+        level_two_turn = copy.deepcopy(turn)
+        level_two_turn["feature_level"] = 2
+        with self.assertRaises(session.ValidationError):
+            self.codec.validate(level_two_turn)
+
+        plan = copy.deepcopy(
+            next(
+                vector["wire"]
+                for vector in self.vectors["vectors"]
+                if vector["type"] == "record"
+                and vector["wire"]["kind"] == "op_planned"
+                and vector["wire"]["payload"]["op_kind"] == "tool"
+            )
+        )
+        plan["feature_level"] = 3
+        identity = {
+            "operation_key": f"{plan['session_id']}/{plan['operation_id']}",
+            "tenant_id": "tenant-a",
+            "environment_id": environment["environment_id"],
+            "session_id": plan["session_id"],
+            "operation_id": plan["operation_id"],
+            "execution_id": "0" * 64,
+        }
+        identity["execution_id"] = session.execution_identity_digest(ROOT, identity)
+        plan["payload"]["execution_identity"] = identity
+        plan["payload"]["command_digest"] = "3" * 64
+        self.codec.validate(plan)
+
+        level_two_plan = copy.deepcopy(plan)
+        level_two_plan["feature_level"] = 2
+        with self.assertRaises(session.ValidationError):
+            self.codec.validate(level_two_plan)
+
+        evidence = copy.deepcopy(
+            next(
+                vector["wire"]
+                for vector in self.vectors["vectors"]
+                if vector["type"] == "inbox"
+                and vector["wire"]["kind"] == "provider_evidence"
+            )
+        )
+        evidence["feature_level"] = 3
+        lookup_ref = evidence["payload"]["handle"]["evidence"]
+        evidence["payload"] = {
+            "operation_id": evidence["payload"]["operation_id"],
+            "attempt": evidence["payload"]["attempt"],
+            "request_digest": evidence["payload"]["request_digest"],
+            "provider_lookup": lookup_ref,
+        }
+        self.codec.validate(evidence, inbox=True)
+
+        plaintext_lookup = copy.deepcopy(evidence)
+        plaintext_lookup["payload"]["lookup"] = {"status": "running"}
+        plaintext_lookup["payload"].pop("provider_lookup")
+        with self.assertRaises(session.ValidationError):
+            self.codec.validate(plaintext_lookup, inbox=True)
+
+    def test_feature_level_two_control_fields_are_strict(self) -> None:
+        requirements = {
+            "level": 2,
+            "handler_version": "handler-h1",
+            "capabilities": ["handler-family:demo", "tool:" + "1" * 64],
+        }
+
+        created = self.record("session_created")
+        self.codec.validate(created)
+        self.assertNotIn("bootstrap", created["payload"])
+        l1_with_bootstrap = copy.deepcopy(created)
+        l1_with_bootstrap["payload"]["bootstrap"] = requirements
+        with self.assertRaises(session.ValidationError):
+            self.codec.validate(l1_with_bootstrap)
+
+        created_l2 = copy.deepcopy(created)
+        created_l2["feature_level"] = 2
+        created_l2["payload"]["bootstrap"] = requirements
+        self.codec.validate(created_l2)
+        missing_bootstrap = copy.deepcopy(created_l2)
+        del missing_bootstrap["payload"]["bootstrap"]
+        with self.assertRaises(session.ValidationError):
+            self.codec.validate(missing_bootstrap)
+
+        inbox = copy.deepcopy(
+            next(
+                vector["wire"]
+                for vector in self.vectors["vectors"]
+                if vector["type"] == "inbox"
+                and vector["wire"]["kind"] == "user"
+                and vector["wire"]["feature_level"] == 1
+            )
+        )
+        self.codec.validate(inbox, inbox=True)
+        l1_with_requirements = copy.deepcopy(inbox)
+        l1_with_requirements["requirements"] = requirements
+        with self.assertRaises(session.ValidationError):
+            self.codec.validate(l1_with_requirements, inbox=True)
+
+        for kind in ("user", "follow_up", "model_selection"):
+            vector = copy.deepcopy(
+                next(
+                    item["wire"]
+                    for item in self.vectors["vectors"]
+                    if item["type"] == "inbox" and item["wire"]["kind"] == kind
+                )
+            )
+            vector["feature_level"] = 2
+            vector["requirements"] = requirements
+            with self.subTest(kind=kind):
+                self.codec.validate(vector, inbox=True)
+                missing = copy.deepcopy(vector)
+                del missing["requirements"]
+                with self.assertRaises(session.ValidationError):
+                    self.codec.validate(missing, inbox=True)
+
+        steer = copy.deepcopy(
+            next(
+                item["wire"]
+                for item in self.vectors["vectors"]
+                if item["type"] == "inbox" and item["wire"]["kind"] == "steer"
+            )
+        )
+        steer["feature_level"] = 2
+        steer["requirements"] = requirements
+        with self.assertRaises(session.ValidationError):
+            self.codec.validate(steer, inbox=True)
+
+        for target, inbox_value in (
+            (created_l2, False),
+            (l1_with_requirements, True),
+        ):
+            malformed = copy.deepcopy(target)
+            location = malformed if inbox_value else malformed["payload"]
+            control = location["requirements"] if inbox_value else location["bootstrap"]
+            control["capabilities"] = [control["capabilities"][0]] * 2
+            with self.assertRaises(session.ValidationError):
+                self.codec.validate(malformed, inbox=inbox_value)
+            control = copy.deepcopy(requirements)
+            control["unknown"] = True
+            unknown = copy.deepcopy(target)
+            if inbox_value:
+                unknown["requirements"] = control
+            else:
+                unknown["payload"]["bootstrap"] = control
+            with self.assertRaises(session.ValidationError):
+                self.codec.validate(unknown, inbox=inbox_value)
+
+    def test_after_cycle_ledger_stop_codes_are_closed(self) -> None:
+        record = self.record("boundary_recorded")
+        content_ref = record["payload"]["data"]["shared_state"]
+        record["payload"]["stage"] = "after_cycle"
+        record["payload"]["data"] = {
+            "action": "stop_non_success",
+            "steering_messages": [],
+            "disallow_tools": [],
+            "stop": {
+                "code": "host.policy_stop",
+                "message": content_ref,
+            },
+            "shared_state": content_ref,
+            "error": content_ref,
+        }
+        for code in ("host.policy_stop", "host_stop", "hook_stop", "stopped"):
+            candidate = copy.deepcopy(record)
+            candidate["payload"]["data"]["stop"]["code"] = code
+            with self.subTest(code=code):
+                self.codec.validate(candidate)
+
+        classes = {
+            vector["rejection_class"]
+            for vector in contractctl.load_json(ROOT / "fixtures/session_invalid.json")[
+                "vectors"
+            ]
+        }
+        self.assertTrue(
+            {
+                "after_cycle_stop_code_unknown",
+                "after_cycle_stop_code_whitespace",
+                "after_cycle_stop_code_newline",
+                "after_cycle_stop_code_overlong",
+            }.issubset(classes)
+        )
+
+
+    def test_trusted_storage_s1_producer_capture(self) -> None:
+        fixture = contractctl.load_json(ROOT / "fixtures/trusted_storage_s1.json")
+        record_schema = contractctl.load_json(ROOT / "fixtures/session_record.schema.json")
+        storage_schema = contractctl.load_json(
+            ROOT / "fixtures/session_storage_envelope.schema.json"
+        )
+        lifecycle_schema = contractctl.load_json(
+            ROOT / "fixtures/session_storage_lifecycle.schema.json"
+        )
+        self.assertEqual(fixture["schema_version"], "vv-agent.trusted-storage-s1.v1")
+        self.assertEqual(fixture["status"], "producer-captured")
+        provenance = fixture["provenance"]
+        self.assertTrue(provenance["producer_capture"])
+        self.assertEqual(
+            provenance["producer_repository"],
+            "https://github.com/AndersonBY/vv-agent",
+        )
+        self.assertFalse(provenance["source_worktree_dirty"])
+        self.assertEqual(
+            provenance["source_revision"],
+            "a5061281b95e92c528ea96c4b46dd57c28280b9b",
+        )
+        self.assertEqual(
+            provenance["source_tree_sha256"],
+            "393a1518ae2934e525403d0eebcae5b7e302bbe955ac6d389f1761cf11fc7d51",
+        )
+        self.assertEqual(fixture["revision"], provenance["source_revision"])
+        self.assertRegex(fixture["revision"], r"^[0-9a-f]{40}$")
+        self.assertEqual(fixture["record_schema_version"], "S1")
+        self.assertEqual(fixture["inbox_schema_version"], "S1")
+        self.assertEqual(fixture["storage_major"], "S1")
+        self.assertEqual(fixture["feature_level"], 1)
+        self.assertNotIn(
+            "chain_digest",
+            record_schema["$defs"]["RecordEnvelope"]["properties"],
+        )
+        self.assertEqual(
+            set(storage_schema["$defs"]["Envelope"]["properties"]),
+            {
+                "schema_version",
+                "tenant_id",
+                "session_id",
+                "seq",
+                "record_digest",
+                "chain_digest",
+                "writer_epoch",
+                "created_ms",
+            },
+        )
+        self.assertEqual(
+            record_schema["$defs"]["Principal"]["properties"]["subject_kind"]["enum"],
+            ["user", "service", "agent"],
+        )
+        self.assertIn("Tombstone", lifecycle_schema["$defs"])
+        self.assertIn("ExportLine", lifecycle_schema["$defs"])
+        self.assertEqual(
+            set(fixture["field_dispositions"]),
+            {
+                "session_record.envelope",
+                "session_inbox.envelope",
+                "session_created.payload.principal",
+                "session_created.payload.workspace",
+                "session_created.payload.attributes",
+                "turn_started.payload.definition",
+                "turn_started.payload.budget",
+                "turn_started.payload.policy_digest",
+                "turn_started.payload.requirements",
+                "turn_started.payload.tokenizer_binding",
+                "turn_started.payload.environment",
+                "turn_started.payload.environment.operational_policy",
+                "input_applied.payload.input_proof",
+                "op_planned.payload.request_tool_budget_admission",
+                "op_prepared.payload.request_tool_hook_shared_state",
+                "op.policy_decision",
+                "op_completed.payload.result_usage_evidence",
+                "op_completed.payload.usage_counts",
+                "approval_answer.payload.scope_reason_metadata",
+                "approval_answer.policy_projection",
+                "provider_handles.payload_fields",
+                "boundary_recorded.payload.data",
+                "session_storage_envelope",
+                "session_storage_lifecycle",
+                "ContentRef",
+                "ContentLabels",
+            },
+        )
+        accepted = {case["name"]: case for case in fixture["accepted_cases"]}
+        session_created = accepted["session_created_principal_and_content_ref"]["wire"]
+        provider_evidence = accepted["provider_evidence_content_ref"]["wire"]
+        self.assertEqual(
+            session_created["payload"]["workspace"]["labels"]["source"], []
+        )
+        self.assertEqual(
+            session_created["payload"]["attributes"]["labels"]["source"], []
+        )
+        self.assertEqual(
+            session_created["payload"]["principal"]["attributes"]["labels"]["source"],
+            ["internal"],
+        )
+        self.assertEqual(
+            provider_evidence["actor"]["attributes"]["labels"]["source"], []
+        )
+        self.assertEqual(
+            set(provider_evidence["payload"]["handle"]),
+            {
+                "attempt",
+                "cancel_ref",
+                "evidence",
+                "job_id",
+                "kind",
+                "operation_id",
+                "provider",
+                "query_ref",
+                "request_digest",
+            },
+        )
+        self.assertNotIn("provider_lookup", provider_evidence["payload"])
+        codec = session.Codec(ROOT, [self.vectors, fixture])
+        self.assertEqual(
+            set(accepted),
+            {
+                "session_created_principal_and_content_ref",
+                "turn_started_requirements_policy_and_environment",
+                "signed_user_inbox_admission_proof",
+                "input_applied_copied_input_proof",
+                "policy_usage_and_tokenizer_projection",
+                "op_planned_policy_projection",
+                "op_prepared_policy_projection",
+                "approval_answer_policy_projection",
+                "provider_evidence_content_ref",
+                "boundary_event_content_ref",
+            },
+        )
+        for case in accepted.values():
+            with self.subTest(case=case["name"]):
+                self.assertEqual(case["wire"]["schema_version"], "S1")
+                self.assertEqual(case["wire"]["feature_level"], 1)
+                self.assertEqual(
+                    hashlib.sha256(session.decode(case)).hexdigest(), case["sha256"]
+                )
+                codec.validate(case["wire"], inbox="record_id" not in case["wire"])
+
+        for vector in fixture["rejected_cases"]:
+            with self.subTest(case=vector["name"]):
+                wire = copy.deepcopy(accepted[vector["base"]]["wire"])
+                for operation in vector["patch"]:
+                    target = wire
+                    for part in operation["path"][:-1]:
+                        target = target[part]
+                    field = operation["path"][-1]
+                    if operation.get("delete"):
+                        del target[field]
+                    else:
+                        target[field] = operation["set"]
+                with self.assertRaises(session.ValidationError):
+                    codec.validate(wire, inbox="record_id" not in wire)
 
     def test_endpoint_routing_uses_host_order_and_closes_missing_attempt(self) -> None:
         cases = contractctl.load_json(ROOT / "fixtures/session_semantics.json")["cases"]
         case = next(c for c in cases if c["case"] == "endpoint_routing")
         self.assertEqual(case["calls"], ["B", "C"])
         self.assertEqual(case["preferences"], [None, "B", "B"])
-        missing = case["missing"]["payload"]
+        missing = self.hydrate(case["missing"]["payload"])
         self.assertEqual(missing["result"]["error_code"], "endpoint_unavailable")
         self.assertFalse(missing["execution_started"])
         self.assertEqual(missing["usage"], {})
@@ -58,7 +504,8 @@ class SessionKernelContractTests(unittest.TestCase):
         case = next(
             c for c in cases if c["case"] == "model_selection_mid_session_retry"
         )
-        plans = case["plans"]
+        codec = session.Codec(ROOT, [self.vectors, case])
+        plans = [self.hydrate(plan) for plan in case["plans"]]
         self.assertEqual(
             [p["payload"]["request"]["model"] for p in plans], ["m", "m", "B"]
         )
@@ -76,12 +523,14 @@ class SessionKernelContractTests(unittest.TestCase):
             [c["backend"] for c in case["calls"]], ["scripted", "scripted", "anthropic"]
         )
         zero_capability = copy.deepcopy(case["selection_record"])
-        zero_capability["payload"]["model_binding"]["max_output_tokens"] = 0
-        self.codec.validate(zero_capability)
+        model_binding = self.hydrate(zero_capability["payload"]["model_binding"])
+        self.assertIn("max_output_tokens", model_binding)
+        model_binding["max_output_tokens"] = 0
+        codec.validate(zero_capability)
         item = case["selection_record"]["payload"]["input"]
-        self.assertEqual(item["schema_version"], 3)
-        self.codec.validate(item, inbox=True)
-        self.codec.validate(item | {"payload": {"selection": None}}, inbox=True)
+        self.assertEqual(item["schema_version"], "S1")
+        codec.validate(item, inbox=True)
+        codec.validate(item | {"payload": {"selection": None}}, inbox=True)
         negatives = [
             {},
             {"model": "B"},
@@ -96,7 +545,7 @@ class SessionKernelContractTests(unittest.TestCase):
                 self.subTest(selection=selection),
                 self.assertRaises(session.ValidationError),
             ):
-                self.codec.validate(
+                codec.validate(
                     item | {"payload": {"selection": selection}}, inbox=True
                 )
         classes = {
@@ -115,14 +564,28 @@ class SessionKernelContractTests(unittest.TestCase):
                 if v["type"] == "inbox" and v["wire"]["kind"] == "provider_result"
             )
         )
-        self.assertEqual(inbox["schema_version"], 3)
-        for usage in [{}, {"prompt_tokens": 12000, "completion_tokens": 300}]:
-            inbox["payload"]["usage"] = usage
-            self.codec.validate(inbox, inbox=True)
+        self.assertEqual(inbox["schema_version"], "S1")
+        usage_ref = inbox["payload"]["usage"]
+        self.assertEqual(
+            set(usage_ref), {"content_id", "mac", "size", "key_id", "labels"}
+        )
+        self.assertIsInstance(self.hydrate(usage_ref), dict)
+        for usage in [
+            {},
+            {"prompt_tokens": 12000, "completion_tokens": 300},
+            None,
+            [],
+            1,
+            True,
+            "usage",
+        ]:
+            with self.subTest(plaintext_usage=usage), self.assertRaises(
+                session.ValidationError
+            ):
+                self.codec.validate(inbox | {"payload": inbox["payload"] | {"usage": usage}}, inbox=True)
         for payload in [
             {k: v for k, v in inbox["payload"].items() if k != "usage"},
             inbox["payload"] | {"extra": True},
-            *[inbox["payload"] | {"usage": v} for v in (None, [], 1, True, "usage")],
         ]:
             with (
                 self.subTest(payload=payload),
@@ -208,23 +671,25 @@ class SessionKernelContractTests(unittest.TestCase):
             ):
                 self.codec.validate(wire)
         wire = copy.deepcopy(sample)
-        wire["payload"]["request"]["metadata"]["vv_session"]["extra"] = True
+        wire["payload"]["request"] = {
+            "metadata": {"vv_session": {"extra": True}}
+        }
         with self.assertRaises(session.ValidationError):
             self.codec.validate(wire)
         wire = self.record("turn_started")
-        wire["payload"]["definition"]["task"]["metadata"]["vv_session"] = {
-            "extra": True
-        }
+        wire["payload"]["definition"] = {"task": {"metadata": {"extra": True}}}
         with self.assertRaises(session.ValidationError):
             self.codec.validate(wire)
 
     def test_creation_seed_and_compaction_identity(self) -> None:
         records = [v["wire"] for v in self.vectors["vectors"] if v["type"] == "record"]
-        seeds = [
-            r["payload"]["attributes"]["seed"]
-            for r in records
-            if r["kind"] == "session_created" and "seed" in r["payload"]["attributes"]
-        ]
+        seeds = []
+        for record in records:
+            if record["kind"] != "session_created":
+                continue
+            attributes = self.hydrate(record["payload"]["attributes"])
+            if isinstance(attributes, dict) and "seed" in attributes:
+                seeds.append(attributes["seed"])
         self.assertTrue(seeds)
         for seed in seeds:
             self.assertIn(
@@ -308,7 +773,15 @@ class SessionKernelContractTests(unittest.TestCase):
         self.assertEqual(cuts["lost_wall_stop"]["status"], "failed")
 
     def test_projected_events_derive_stable_record_identity(self) -> None:
-        projection = contractctl.load_json(ROOT / "fixtures/session_projection.json")
+        for name in ("session_projection.json", session.S1_PROJECTION_CAPTURE):
+            with self.subTest(fixture=name):
+                self._assert_projected_events_derive_stable_record_identity(
+                    contractctl.load_json(ROOT / "fixtures" / name)
+                )
+
+    def _assert_projected_events_derive_stable_record_identity(
+        self, projection
+    ) -> None:
         for vector in projection["sessions"]:
             sid = vector["session_id"]
             source = projection["source_records"][sid]
@@ -323,7 +796,7 @@ class SessionKernelContractTests(unittest.TestCase):
                 for r in source
             }
             retained_memory = {
-                r["wire"]["payload"]["data"]["event"]["event_id"]
+                self.hydrate(r["wire"]["payload"]["data"]["event"])["event_id"]
                 for r in source
                 if r["wire"]["kind"] == "boundary_recorded"
                 and r["wire"]["payload"]["stage"]

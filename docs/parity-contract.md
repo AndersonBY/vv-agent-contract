@@ -76,6 +76,18 @@ reservation, all primary/internal attempt accounting and unavailable active wall
 intervals follow [run budgets](run-budgets.md) and
 [model-call accounting](model-call-accounting.md).
 
+Contract 41 level 3, when implemented, binds remote command identity before the
+first start and uses the existing Provider outcome classes for authenticated
+lookup. The stable execution ID excludes attempt/request/dispatch/clock data; the
+command HMAC binds command, environment and both operational-policy digests under
+the session data key. Only an authenticated `not_started` result permits one
+logged retry. `running` reuses the original execution, `exited` reconciles a
+Definitive result and `unknown` never retries start. Binding or authorization
+mismatch rejects before new effects, while malformed results retain
+`provider_result_invalid`. Level-2 workers and readers reject level-3 bodies before
+decode. The current W3 fixture is synthetic contract allocation only; no producer
+or environment implementation is claimed.
+
 Delegation uses one child-session admission/delivery mechanism, including configured
 children, Agent.as_tool, background tasks and handoff. Child WAIT_USER cannot
 complete a parent; parent adoption requires authenticated original terminal.
@@ -278,7 +290,7 @@ cross-repository CI. Frozen Rust evidence remains scoped to its pinned release.
 Publishing is pending adoption until those gates pass; see
 [change workflow](change-workflow.md) and [version policy](versioning-policy.md).
 
-Completed-boundary App Server forks follow [session kernel](session-kernel.md#app-server-completed-boundary-forks-301). Python maps the typed request to AppServerClient.fork_thread. Artifact references reuse or populate the existing immutable backend through host bindings.
+Completed-boundary App Server forks follow [session kernel](session-kernel.md#app-server-completed-boundary-forks). Python maps the typed request to AppServerClient.fork_thread. Artifact references reuse or populate the existing immutable backend through host bindings.
 
 Typed user interactions, free-text labeling, strict target/answer validation, and the public heartbeat-stop signal follow [interactions](interactions.md). Child messages are steering rather than implicit human answers.
 
@@ -289,8 +301,10 @@ suffix across compaction, hooks and replay. See [the normative rule](unseen-inpu
 
 Yieldable observations follow [yieldable waits](yieldable-waits.md), including
 the optional closed record fields, default results, atomic steering, ordering
-and audit-only late provider receipts. This release implements SQL kernel yielding
-and L1; local App Server, Interactive and Runner accept declarations but do not
-yield. Hosts exclusively own shared raw connections; concurrent native
-transactions are unsupported and detection is not promised. L2–L5 remain unfixed.
-Frozen Rust does not support yielding.
+and audit-only late provider receipts. Current S1/W4 defines SQL kernel yielding;
+lease safety comes from database owner/epoch/expiry fencing rather than the
+historical L1 process-lock ordering. Declared local App Server, Interactive and
+Runner entry points MUST use the same core W4 worker path. Producer capture and
+Python adoption remain governed by the support matrix. Hosts exclusively own
+shared raw connections; concurrent native transactions are unsupported and
+detection is not promised. Frozen Rust does not support yielding.

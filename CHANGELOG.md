@@ -1,6 +1,173 @@
 # Changelog
 
-## 39.0.0 — 2026-11-23 — concise session-schema diagnostics
+## 41.0.5 — 2026-11-25 — complete App Server A2 evidence refresh
+
+Patch evidence correction. Refresh the canonical App Server A2 fork fixture to
+the reviewed producer clock baseline used by the other Contract 41 evidence.
+Schemas, wire fields, validation rules and runtime behavior are unchanged. See
+[release notes](docs/release-41.0.5.md).
+
+## 41.0.4 — 2026-11-24 — complete deterministic S1 evidence refresh
+
+Patch evidence correction completing the deterministic producer clock baseline across the generated budget, runner, event-store, configured-sub-agent, session-kernel and App Server fixtures. Schemas, wire fields, validation rules and runtime behavior are unchanged. See [release notes](docs/release-41.0.4.md).
+
+## 41.0.3 — 2026-11-24 — deterministic S1 evidence baseline
+
+Patch evidence correction. Regenerated the session-kernel, event, projection and App Server producer fixtures from the reviewed Python producer with one deterministic clock baseline. Schemas, wire fields, validation rules and runtime behavior are unchanged. Python adoption remains pending until the immutable lock and official cross-repository conformance pass. See [release notes](docs/release-41.0.3.md).
+
+## 41.0.2 — S1 evidence correction
+
+Republish the reviewed producer evidence and manifest updates that landed after
+the 41.0.1 tag. The observable schemas and behavior remain unchanged.
+
+## 41.0.1 — S1 producer evidence
+
+Refresh the S1 record, inbox, projection and recovery examples from the Python
+producer. The current projection is `session_projection_s1.json`. Its content
+references resolve through `session_content_capture_s1.json`, which contains
+deterministic test values and keys. Independent canonical encoding and the
+tenant/session-bound HMAC verify those values. The validator also checks each
+reference against its owning session, including nested content. The provider
+wait fixture binds the accepted handle to the S1 request digest. The original
+Contract 39 projection is retained as historical evidence.
+
+Refresh the model completion capture with the requested model on ordinary
+definitive responses and the failure-event sequences after S1 usage records.
+
+Refresh the A2 fork lineage digest from the S1 source record. The fork
+receipt, replay and context read now identify the sealed cut record at the
+same sequence.
+
+The patch keeps the record, inbox and App Server schemas. It adds logical fold
+rejection evidence for modified summary and micro-compaction payloads and
+retains the level-3 execution worker's allocation status. Python adoption is
+pending independent replay and the required implementation gates.
+
+## 41.0.0 — unreleased — W4 worker routing and W3 execution allocation
+
+This major replaces worker routing behavior while retaining storage S1 and its
+existing columns/state machines. The S1 discriminators and level-1 field shapes
+remain in the same storage major, but this candidate refreshes the producer
+capture: ordinary `ContentLabels.source` now uses the S1 default `[]` instead of
+the earlier local capture's `["internal"]`, which changes affected ContentRef MACs
+and dependent digests. The captured principal-attributes case retains its explicit
+`["internal"]` label.
+Level 2 adds a required typed `session_created.bootstrap` and required
+`InboxItem.requirements` for `user`, `follow_up` and `model_selection`; the new
+fields reject at level 1 and level 2 rejects for any other kind. The bootstrap and
+pre-turn requirements are trusted static capability bounds derived from frozen
+configuration, including host declarations for custom factories, rather than
+opaque content, `definition.capabilities` or pre-admission compile effects.
+
+The single `sk_session` cache is recomputed atomically at creation, turn start,
+input publication and turn end. Active turns retain the initial requirements and
+union applied/pending model-selection model tags until turn end; idle turns process
+both queued inputs and ready pending inputs through the existing apply-to-exhaustion
+then stable start order, then bootstrap or level-1 defaults. Its existing `level`
+member is the maximum of the monotonic envelope-format floor and applicable routing
+requirement levels. A level-2 `session_created` or activated level-2 inbox item keeps
+the session at level 2 after turn end even when its nested requirements level is 1;
+an activated level-1 `user` or `follow_up` keeps its old bytes and inherits the
+level-2 session bootstrap for routing instead of replacing it with empty requirements.
+Level-1-only sessions retain their original level-1 behavior. The format floor
+includes every stored unconsumed inbox item, including future-unavailable and
+otherwise non-ready items; a ready-only count understates the rule. Format level
+remains a reader and executor gate, while only tool/model/handler supports are
+waived for thin readers. Cache validation permits a legal time projection after the
+last authenticated proof boundary, validates it under the claim lock before
+refreshing `now`, and rejects signed projections whose boundary precedes the signed
+checkpoint/input lower bounds. Weak no-signature mode trusts SQL metadata and
+ordering but keeps the same completeness, structural and availability rules. Tool tags
+cover `{name,schema,metadata}` for the conservative pre-admission bound and the
+exact subset later frozen by `turn_started`; `schema` is the complete OpenAI
+function object from the registry, including its function description and strict
+flag. Model tags hash each atomic resolved binding's backend, model and nullable
+capacity limits, excluding endpoints and never hashing `internal` as one model.
+Workers advertise the complete trusted registry and model configuration. Actual
+requirements must be a subset of
+the bound with the same handler and no lower level; overflow leaves the immutable
+input bytes unchanged and exposes an unsatisfiable-bound configuration error
+without dispatch, a fabricated terminal or automatic retry. The current producer
+has already queued the input before compilation, and the existing control surface
+cannot safely discard it; correcting the declaration therefore requires a new
+session. No cancellation, supersession or replacement-input protocol is added.
+Cache understatement is
+checked against existing raw chain and admission proofs before epoch/lease grant.
+Tool/model/handler supports remain execution capabilities: an authorized gateway,
+thin client or projection consumer with the matching S1 format level may decode and
+project records without executor supports, while claim/drive still requires the full
+worker match. Reader authorization continues to use the existing tenant, Principal,
+RLS and content-label rules.
+No active/next state, copied source digest, profile framework, DDL replacement,
+second drain, compatibility reader or shim is introduced. Existing immediate model
+selection, pending-batch delay, target and replay semantics remain unchanged.
+
+Feature level 3 allocates the W3 command identity and authenticated provider
+lookup boundary without adding a record kind, execution store, registry, proxy or
+second outcome enum. `turn_started` adds the exact environment capability binding;
+`op_planned` tool operations add the stable execution identity and proposal
+session-HMAC command digest; `op_prepared` records the final post-hook command
+digest used for retries; `provider_evidence` stores the closed lookup result in one
+encrypted ContentRef and validates its owner, slot and logical binding before use.
+Only an authenticated `not_started` response permits one logged retry with the
+same idempotency key and execution ID. `running` reuses the original execution,
+`exited` reconciles a Definitive result, and `unknown` never retries start.
+Level-2 workers and readers reject level-3 bodies before decode. The W3 fixture is
+synthetic contract allocation only. Python source and tests consume it, but that
+does not turn it into producer evidence. W3 producer capture, immutable release,
+lock/snapshot synchronization, full gates and central adoption remain pending.
+See [the 41.0.0 release allocation](docs/release-41.0.0.md).
+
+The after-cycle public hook decision still accepts a bounded, valid host-defined
+stop code. Its persisted S1 `stop.code` is now the closed set
+`host.policy_stop`, `host_stop`, `hook_stop` and `stopped`; any other valid host
+code is recorded as the generic `host_stop`. The original
+`"code: message"` diagnostic remains in the encrypted `error` C slot, and
+`stop.message` remains the message C slot. Registered producer records keep their
+existing code. There is no store version change, migration, compatibility reader
+or Rust support claim.
+
+`fixtures/worker_compatibility.json` is marked `contract-allocation-only`, has no
+producer capture and does not count as adoption. Python has real-SQL routing and
+worker compatibility tests, but no canonical producer capture. Rust remains frozen
+at contract 23.0.0 / package series 0.21.x.
+
+`fixtures/trusted_storage_s1.json` was refreshed from two byte-identical clean
+producer runs at Python revision
+`a5061281b95e92c528ea96c4b46dd57c28280b9b`, source-tree SHA-256
+`393a1518ae2934e525403d0eebcae5b7e302bbe955ac6d389f1761cf11fc7d51`.
+The capture carries 10 accepted and 26 rejected S1 cases and has fixture SHA-256
+`47775bf5230a16c387388caaa912c788d446ff88c3fdaab3b776e9c402807f84`.
+It records ordinary content with the default empty source labels and the explicit
+internal principal attributes. The level-1 provider handle remains separate from
+the uncaptured level-3 `provider_lookup` slot. Neither v40.0.0 nor v41.0.0 has an
+immutable release, release URL or published artifact; this local evidence leaves
+`support-matrix.json` `in-progress` and does not close adoption.
+
+B5 compaction source authority is not part of 41.0.0. Replacing the existing
+`source_digest` preimage or `prefix_ids`/`tail_ids` identity changes the meaning,
+identity and validation of existing fields, so the version policy requires a new
+major. The refreshed S1 capture described above is a separate producer correction;
+the proposed Contract 42 domain-separated, session-scoped source reference is
+recorded in [the B5 source authority proposal](docs/contract-42-b5-source-authority.md).
+
+## 40.0.0 — unreleased — trusted storage S1 schema allocation
+
+This major replaces the current session storage discriminators with logical and SQL
+`"S1"` plus `feature_level=1`. Record and inbox envelopes now require tenant-scoped
+Principal/actor, admission/input proofs, frozen session requirements,
+policy/environment/usage/tokenizer slots, and closed ContentRef labels. Logical C
+fields use reference form. Storage `record_digest`, `chain_digest`, sequence,
+writer epoch and creation time live in a separate envelope excluded from record
+identity. Unknown fields and levels reject.
+
+This is a contract-first allocation: no Python S1 producer or storage implementation
+is claimed, and the 39.0.0 producer captures remain historical evidence rather than
+S1 adoption. There is no compatibility reader, alias, legacy decoder or dual format.
+Rust remains frozen at contract 23.0.0 / package series 0.21.x. See
+[release notes](docs/release-40.0.0.md).
+
+## 39.0.0 — unreleased — concise session-schema diagnostics
 
 Closed session-schema failures report exactly `invalid session schema`, without
 customer input or schema dumps. Concrete jsonschema causes and pretty-print
@@ -15,11 +182,8 @@ required. Python P1 may remain 0.36.x. Rust stays frozen at 23.0.0 / 0.21.x.
 
 Local real-producer evidence is in `fixtures/session_record_diagnostics.json`,
 generated by Python `scripts/record_codec_fixtures.py` and checked by its producer
-comparison test. The immutable publication, Python P1 full gates and central
-adoption passed. The verified Python revision is
-`54a437d1298ddcf400d7ec83f72bf508385ff9aa`.
-The P1 real-storage scale campaigns also passed with one million SQLite seeds
-and ten thousand PostgreSQL seeds on that exact revision.
+comparison test. Immutable publication/lock/snapshot, required Python full gates
+and central adoption remain pending.
 See [release notes](docs/release-39.0.0.md).
 
 ## 38.0.0 — unreleased — SQL yieldable waits and L1

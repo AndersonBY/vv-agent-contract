@@ -1,0 +1,39 @@
+# Local cross-repository gate
+
+From the Contract checkout, run the shared gate against clean Contract and
+Python commits. Docker supplies the same PostgreSQL 17 service as Actions over
+loopback TCP. The runner requires Node.js 22, uv, Python 3.12 and PostgreSQL
+client tools. Keep the test plan outside both checkouts.
+
+```bash
+contract_sha=$(git rev-parse HEAD)
+python_sha=$(git -C ../vv-agent rev-parse HEAD)
+python3 scripts/cross_repository_conformance.py \
+  --contract-root . --python-root ../vv-agent \
+  --contract-sha "$contract_sha" --python-sha "$python_sha" \
+  --start-postgres --plan-file /tmp/vv-agent-conformance-plan.json
+```
+
+The runner checks the release artifact, locked dependencies, database, and
+collected node IDs before executing the shards, serial gates, simulation
+smoke, static checks and install matrix. Use `--plan-only` to inspect collection.
+For a release run, push the selected commits and add `--trigger-ci` to the
+local command. After every local gate succeeds, it dispatches the same commits
+and plan digest to Actions. Use `--github-ref` to select the branch containing
+the matching workflow.
+
+When CI fails, check out its two exact commits and pass the run's digest to
+`--expected-plan-sha`. Reproduce the failed node or command locally with the
+same PostgreSQL service first. Fix reproducible failures and rerun the local
+gate. Reserve Actions debugging for a demonstrated difference in the runner
+environment, service or permissions.
+
+## Contract 39 history
+
+Contract 39.0.0 and Python P1 revision `54a437d1298ddcf400d7ec83f72bf508385ff9aa`
+passed [central conformance](https://github.com/AndersonBY/vv-agent-contract/actions/runs/45292964817).
+See the [verified support matrix](https://github.com/AndersonBY/vv-agent-contract/blob/f3a036e397d36c85b26aa0318105c236c31b8799/support-matrix.json)
+and [release notes with the SQLite and PostgreSQL campaign results](https://github.com/AndersonBY/vv-agent-contract/blob/f3a036e397d36c85b26aa0318105c236c31b8799/docs/release-39.0.0.md).
+The dedicated [P1 campaign](../.github/workflows/trusted-p1-campaign.yml)
+continues to use those exact Contract and Python revisions. Current
+cross-repository runs require a local gate and an explicit dispatch.

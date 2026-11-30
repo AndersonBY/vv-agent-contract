@@ -1,17 +1,17 @@
 {
   "schema_version": 2,
-  "contract_version": "39.0.0",
-  "status": "verified",
+  "contract_version": "41.0.5",
+  "status": "pending-adoption",
   "required_implementations": [
     "python"
   ],
   "implementations": {
     "python": {
       "repository": "https://github.com/AndersonBY/vv-agent",
-      "branch": "feat/trusted-harness-p1",
-      "contract_version": "39.0.0",
-      "status": "verified",
-      "verified_revision": "54a437d1298ddcf400d7ec83f72bf508385ff9aa"
+      "branch": "main",
+      "contract_version": "41.0.5",
+      "status": "pending-adoption",
+      "verified_revision": null
     },
     "rust": {
       "repository": "https://github.com/AndersonBY/vv-agent-rs",
@@ -22,7 +22,7 @@
       "verified_revision": "00f4240786f1adea1dc0c4730da8ddd06a5ab8ac"
     }
   },
-  "adoption_note": "v39.0.0 passed the required implementation snapshots and cross-repository producer gates.",
-  "last_verified_at": "2026-11-24T00:12:03Z",
-  "cross_repository_run": "https://github.com/AndersonBY/vv-agent-contract/actions/runs/45292964817"
+  "adoption_note": "Contract 41.0.5 completes the deterministic S1 producer evidence baseline refresh, including the App Server A2 fork fixture clock. Python adoption requires the immutable lock, real producer equality and full cross-repository conformance. Level-3 execution worker evidence and frozen Rust support retain their original scope.",
+  "last_verified_at": null,
+  "cross_repository_run": null
 }

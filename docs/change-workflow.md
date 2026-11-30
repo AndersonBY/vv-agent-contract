@@ -12,6 +12,10 @@ Update normative behavior, fixtures/schemas and release notes together. Fixtures
 must come from real producers with deterministic doubles and independent byte,
 identity and transition assertions. Never edit vendored snapshots or generator
 facts. If generator output is defective, stop that file and report the defect.
+Contract-first shape allocations may use synthetic fixtures only when they are
+marked `contract-allocation-only`, state that no producer capture exists, and are
+excluded from adoption evidence. Synthetic allocation bytes never stand in for a
+real producer gate.
 The current record/inbox ownership is [session kernel](session-kernel.md), with
 [consumers](session-consumers.md) and [App Server](session-kernel.md#app-server) projections.
 Storage layouts and constructor/method signature catalogs are outside contract.
@@ -54,13 +58,6 @@ Do not weaken the workflow to accept pending implementation differences.
 Recording adoption requires contract and Python main refs. record_adoption.py
 records the exact Python revision/run URL and preserves the entire frozen Rust
 entry. Only then may the support matrix become verified.
-
-Contract 39 has a version-specific historical adoption record in
-`adoption/v39.0.0`. Its matrix identifies the Python P1 branch, which pins the
-immutable v39 release. Historical verification requires a successful run of the
-full cross-repository workflow against the immutable tag's commit and the exact
-Python revision. The record uses the same schema and `record_adoption.py`.
-Current adoption continues to use the default-branch workflow.
 
 ## Frozen implementations
 

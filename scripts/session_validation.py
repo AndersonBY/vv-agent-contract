@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
+import hmac
 import json
 import math
 import re
+import struct
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -52,8 +55,22 @@ BOUNDARY_STAGES = {
     "budget",
 }
 HANDLE_VARIANTS = {"provider", "approval", "user", "child"}
+HISTORICAL_SESSION_FIXTURES = {
+    "host_summary_requests.json",
+    "model_rejection.json",
+    "session_projection.json",
+    "unseen_input_protection.json",
+    "yieldable_waits.json",
+}
+S1_CONTENT_CAPTURE = "session_content_capture_s1.json"
+S1_PROJECTION_CAPTURE = "session_projection_s1.json"
+# The current producer corpus uses the default SQLite tenant. Curated records
+# need not retain a creation row, so the tenant comes from that fixture context.
+S1_CAPTURE_TENANT = "default"
 KEYWORDS = {
     "$schema",
+    "$defs",
+    "$ref",
     "type",
     "const",
     "enum",
@@ -66,6 +83,7 @@ KEYWORDS = {
     "required",
     "additionalProperties",
     "items",
+    "uniqueItems",
     "minLength",
     "maxLength",
     "pattern",
@@ -119,18 +137,32 @@ def check_schema_keywords(schema: dict[str, Any]) -> None:
             check_schema_keywords(schema[key])
     for child in schema.get("properties", {}).values():
         check_schema_keywords(child)
+    for child in schema.get("$defs", {}).values():
+        check_schema_keywords(child)
 
 
-def matches(value: Any, schema: dict[str, Any]) -> bool:
+def matches(value: Any, schema: dict[str, Any], root: dict[str, Any]) -> bool:
     try:
-        validate_schema(value, schema)
+        validate_schema(value, schema, root)
     except ValidationError:
         return False
     return True
 
 
-def validate_schema(value: Any, schema: dict[str, Any]) -> None:
+def validate_schema(
+    value: Any, schema: dict[str, Any], root: dict[str, Any] | None = None
+) -> None:
     """Draft 2020-12 keywords emitted here, with codec-strict integer types."""
+    if root is None:
+        root = schema
+    if "$ref" in schema:
+        reference = schema["$ref"]
+        prefix = "#/$defs/"
+        require(reference.startswith(prefix), "unsupported schema reference")
+        name = reference[len(prefix) :]
+        require(name in root.get("$defs", {}), f"missing schema definition: {name}")
+        validate_schema(value, root["$defs"][name], root)
+        return
     if "type" in schema:
         types = {
             "null": value is None,
@@ -148,12 +180,12 @@ def validate_schema(value: Any, schema: dict[str, Any]) -> None:
         require(value in schema["enum"], "enum mismatch")
     for key in ("oneOf", "anyOf"):
         if key in schema:
-            count = sum(matches(value, branch) for branch in schema[key])
+            count = sum(matches(value, branch, root) for branch in schema[key])
             require(count == 1 if key == "oneOf" else count > 0, f"{key} mismatch")
     for child in schema.get("allOf", []):
-        validate_schema(value, child)
-    if "if" in schema and matches(value, schema["if"]) and "then" in schema:
-        validate_schema(value, schema["then"])
+        validate_schema(value, child, root)
+    if "if" in schema and matches(value, schema["if"], root) and "then" in schema:
+        validate_schema(value, schema["then"], root)
     if isinstance(value, dict):
         require(
             set(schema.get("required", [])) <= set(value), "missing required fields"
@@ -163,12 +195,16 @@ def validate_schema(value: Any, schema: dict[str, Any]) -> None:
             require(set(value) <= set(properties), "unknown fields")
         if isinstance(schema.get("additionalProperties"), dict):
             for key in value.keys() - properties.keys():
-                validate_schema(value[key], schema["additionalProperties"])
+                validate_schema(value[key], schema["additionalProperties"], root)
         for key in value.keys() & properties.keys():
-            validate_schema(value[key], properties[key])
-    if isinstance(value, list) and "items" in schema:
-        for item in value:
-            validate_schema(item, schema["items"])
+            validate_schema(value[key], properties[key], root)
+    if isinstance(value, list):
+        if schema.get("uniqueItems") is True:
+            encoded = [json_key(item) for item in value]
+            require(len(encoded) == len(set(encoded)), "duplicate array item")
+        if "items" in schema:
+            for item in value:
+                validate_schema(item, schema["items"], root)
     if isinstance(value, str):
         require(len(value) >= schema.get("minLength", 0), "short string")
         require(len(value) <= schema.get("maxLength", math.inf), "long string")
@@ -182,6 +218,62 @@ def validate_schema(value: Any, schema: dict[str, Any]) -> None:
             <= schema.get("maximum", math.inf),
             "number bounds",
         )
+
+
+def require_sorted_unique(value: list[str], label: str) -> None:
+    require(len(value) == len(set(value)), f"{label} contains duplicate items")
+    require(value == sorted(value), f"{label} is not sorted")
+
+
+def validate_content_ref(value: dict[str, Any], label: str) -> None:
+    source = value["labels"]["source"]
+    source_order = {"system": 0, "user": 1, "internal": 2, "untrusted": 3}
+    require(len(source) == len(set(source)), f"{label}.labels.source contains duplicate items")
+    require(
+        [source_order[item] for item in source] == sorted(source_order[item] for item in source),
+        f"{label}.labels.source is not in source-kind order",
+    )
+
+
+def validate_content_refs(value: Any, label: str = "wire") -> None:
+    for node in walk(value):
+        if isinstance(node, dict) and set(node) == {
+            "content_id",
+            "mac",
+            "size",
+            "key_id",
+            "labels",
+        }:
+            validate_content_ref(node, label)
+
+
+def content_ref_entries(
+    value: Any, path: tuple[str | int, ...] = ()
+) -> list[dict[str, Any]]:
+    refs: list[dict[str, Any]] = []
+    if isinstance(value, dict):
+        if set(value) == {"content_id", "mac", "size", "key_id", "labels"}:
+            return [{"path": list(path), **value}]
+        for key, child in value.items():
+            refs.extend(content_ref_entries(child, (*path, key)))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            refs.extend(content_ref_entries(child, (*path, index)))
+    return sorted(
+        refs,
+        key=lambda ref: json.dumps(
+            ref["path"], ensure_ascii=True, separators=(",", ":")
+        ),
+    )
+
+
+def validate_proof_signature(value: str, label: str) -> None:
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except ValueError as exc:
+        raise ValidationError(f"{label} is not canonical base64") from exc
+    require(bool(raw), f"{label} is empty")
+    require(base64.b64encode(raw).decode("ascii") == value, f"{label} is not canonical base64")
 
 
 def record_id(wire: dict[str, Any]) -> str:
@@ -237,8 +329,583 @@ def digest_inputs(value: Any):
                     yield node[field]
 
 
+EXECUTION_ID_DOMAIN = "vv-agent/S1/execution-identity"
+COMMAND_DIGEST_DOMAIN = "vv-agent/S1/command-digest"
+ENVIRONMENT_CAPABILITY_FIELDS = (
+    "environment_id",
+    "generation",
+    "isolation",
+    "network",
+    "enforces_network_policy",
+    "enforces_resource_limits",
+    "persistent",
+    "environment_capabilities",
+    "network_policy_ref_digest",
+    "isolation_policy_ref_digest",
+)
+
+
+def jcs_bytes(root: Path, value: Any) -> bytes:
+    return jcs_batch(root, [value])[0]
+
+
+def jcs_batch(root: Path, values: list[Any]) -> list[bytes]:
+    result = subprocess.run(
+        ["node", str(root / "scripts/verify_jcs.mjs"), "--canonicalize"],
+        input=json.dumps(values, ensure_ascii=True, allow_nan=False),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    require(result.returncode == 0, f"canonical encoding failed: {result.stderr[:500]}")
+    encoded = json.loads(result.stdout)
+    require(len(encoded) == len(values), "canonical encoding count")
+    return [base64.b64decode(item, validate=True) for item in encoded]
+
+
+def execution_identity_digest(root: Path, value: dict[str, Any]) -> str:
+    fact = {
+        "domain": EXECUTION_ID_DOMAIN,
+        "framing_version": 1,
+        "operation_key": value["operation_key"],
+        "tenant_id": value["tenant_id"],
+        "environment_id": value["environment_id"],
+    }
+    return hashlib.sha256(jcs_bytes(root, fact)).hexdigest()
+
+
+def environment_capabilities_digest(root: Path, value: dict[str, Any]) -> str:
+    fact = {field: value[field] for field in ENVIRONMENT_CAPABILITY_FIELDS}
+    require_sorted_unique(
+        fact["environment_capabilities"], "environment.environment_capabilities"
+    )
+    return hashlib.sha256(jcs_bytes(root, fact)).hexdigest()
+
+
+def validate_execution_identity(root: Path, value: dict[str, Any]) -> None:
+    require(
+        value["operation_key"]
+        == f"{value['session_id']}/{value['operation_id']}",
+        "execution operation key mismatch",
+    )
+    require(
+        value["execution_id"] == execution_identity_digest(root, value),
+        "execution identity digest mismatch",
+    )
+
+
+def validate_provider_outcome_binding(
+    binding: dict[str, Any], outcome: dict[str, Any] | None
+) -> None:
+    if outcome is None:
+        return
+    if outcome["kind"] != "Accepted":
+        return
+    require(
+        set(outcome) == {"kind", "handle", "yield_on_steer"},
+        "Accepted outcome shape mismatch",
+    )
+    require(type(outcome["yield_on_steer"]) is bool, "Accepted yield_on_steer must be boolean")
+    handle = outcome["handle"]
+    for field in (
+        "operation_id",
+        "attempt",
+        "request_digest",
+        "execution_id",
+        "command_digest",
+        "environment_id",
+        "generation",
+    ):
+        require(handle[field] == binding[field], f"provider handle {field} mismatch")
+    require(handle["provider"] == binding["provider_id"], "provider handle provider mismatch")
+    require(bool(handle["evidence"]), "provider handle evidence missing")
+
+
+def validate_provider_lookup_result(root: Path, value: dict[str, Any]) -> None:
+    binding = value["binding"]
+    require(
+        binding["idempotency_key"]
+        == f"{binding['session_id']}/{binding['operation_id']}",
+        "lookup idempotency key mismatch",
+    )
+    validate_execution_identity(
+        root,
+        {
+            "operation_key": binding["idempotency_key"],
+            "tenant_id": binding["tenant_id"],
+            "environment_id": binding["environment_id"],
+            "session_id": binding["session_id"],
+            "operation_id": binding["operation_id"],
+            "execution_id": binding["execution_id"],
+        },
+    )
+    status = value["status"]
+    outcome = value["outcome"]
+    expected_kind = {
+        "not_started": None,
+        "running": "Accepted",
+        "exited": "Definitive",
+        "unknown": "Unknown",
+    }[status]
+    require(
+        (outcome["kind"] if outcome is not None else None) == expected_kind,
+        "lookup status/outcome mismatch",
+    )
+    require(bool(value["evidence"]), "lookup evidence missing")
+    validate_provider_outcome_binding(binding, outcome)
+    if outcome is not None and outcome["kind"] == "Definitive":
+        require(bool(outcome["evidence"]), "definitive evidence missing")
+    if outcome is not None and outcome["kind"] == "Unknown":
+        require(bool(outcome["reason"]), "unknown reason missing")
+
+
+def apply_patch_operations(value: Any, operations: list[dict[str, Any]]) -> None:
+    for operation in operations:
+        target = value
+        for part in operation["path"][:-1]:
+            target = target[part]
+        field = operation["path"][-1]
+        if operation.get("delete"):
+            del target[field]
+        else:
+            target[field] = copy.deepcopy(operation["set"])
+
+
+def lookup_rejection_code(
+    root: Path,
+    expected_binding: dict[str, Any],
+    expected_environment: dict[str, Any],
+    expected_operational_policy: dict[str, Any],
+    result: dict[str, Any],
+    actual_environment: dict[str, Any],
+    actual_operational_policy: dict[str, Any],
+    *,
+    authenticated: bool,
+    transport_available: bool,
+) -> str | None:
+    if not transport_available:
+        return "unknown_transport"
+    if not authenticated:
+        return "authorization_mismatch"
+
+    binding = result["binding"]
+    for field in (
+        "tenant_id",
+        "session_id",
+        "operation_id",
+        "attempt",
+        "request_digest",
+        "idempotency_key",
+        "execution_id",
+        "environment_id",
+        "generation",
+        "provider_id",
+    ):
+        if binding[field] != expected_binding[field]:
+            return "binding_mismatch"
+    if binding["command_digest"] != expected_binding["command_digest"]:
+        return "command_mismatch"
+
+    if actual_environment["environment_id"] != expected_environment["environment_id"]:
+        return "environment_mismatch"
+    if actual_environment["generation"] != expected_environment["generation"]:
+        return "generation_mismatch"
+    isolation_rank = {"none": 0, "container": 1, "microvm": 2}
+    if isolation_rank[actual_environment["isolation"]] < isolation_rank[
+        expected_environment["isolation"]
+    ]:
+        return "isolation_downgrade"
+    if actual_environment["isolation"] != expected_environment["isolation"]:
+        return "environment_mismatch"
+    network_rank = {"none": 0, "allowlist": 1, "open": 2}
+    if network_rank[actual_environment["network"]] > network_rank[
+        expected_environment["network"]
+    ]:
+        return "network_policy_widening"
+    if actual_environment["network"] != expected_environment["network"]:
+        return "environment_mismatch"
+    for field in ("enforces_network_policy", "enforces_resource_limits", "persistent"):
+        if actual_environment[field] != expected_environment[field]:
+            return "enforcement_downgrade"
+    for field in (
+        "environment_capabilities",
+        "network_policy_ref_digest",
+        "isolation_policy_ref_digest",
+    ):
+        if actual_environment[field] != expected_environment[field]:
+            return "policy_digest_mismatch"
+    actual_digest = actual_environment["capabilities_digest"]
+    expected_digest = expected_environment["capabilities_digest"]
+    if actual_digest != expected_digest or (
+        actual_digest is not None
+        and actual_digest
+        != environment_capabilities_digest(root, actual_environment)
+    ):
+        return "capability_digest_mismatch"
+    if actual_operational_policy != expected_operational_policy:
+        return "policy_digest_mismatch"
+    return None
+
+
+def validate_execution_worker_w3(root: Path) -> dict[str, int]:
+    fixture = load_json(root / "fixtures/execution_worker_w3.json")
+    schema = load_json(root / "fixtures/execution_worker_w3.schema.json")
+    try:
+        validate_schema(fixture, schema, schema)
+    except ValidationError:
+        raise
+    except Exception as exc:
+        raise ValidationError(f"execution worker schema: {exc}") from exc
+    require(fixture["contract_version"] == "41.0.0", "W3 contract version")
+    require(fixture["feature_level"] == 3, "W3 feature level")
+    require(fixture["status"] == "contract-allocation-only", "W3 provenance status")
+    require(
+        fixture["provenance"]["producer_capture"] is False
+        and fixture["provenance"]["adoption_evidence"] is False,
+        "W3 producer adoption claim",
+    )
+    require(
+        fixture["provider_outcomes"]
+        == {
+            "not_started": None,
+            "running": "Accepted",
+            "exited": "Definitive",
+            "unknown": "Unknown",
+        },
+        "provider outcome allocation",
+    )
+
+    environment = fixture["environment"]
+    if environment["capabilities_digest"] is not None:
+        require(
+            environment["capabilities_digest"]
+            == environment_capabilities_digest(root, environment),
+            "W3 environment capabilities digest",
+        )
+
+    for vector in fixture["identity_vectors"]:
+        identity = vector["identity"]
+        fact = {
+            "domain": fixture["framing"]["execution_id"]["domain"],
+            "framing_version": fixture["framing"]["execution_id"]["framing_version"],
+            "operation_key": identity["operation_key"],
+            "tenant_id": identity["tenant_id"],
+            "environment_id": identity["environment_id"],
+        }
+        canonical = jcs_bytes(root, fact)
+        preimage = canonical
+        require(
+            base64.b64decode(vector["canonical_json_base64"], validate=True)
+            == canonical,
+            f"W3 identity canonical bytes: {vector['name']}",
+        )
+        require(
+            vector["canonical_json_utf8_bytes"] == len(canonical),
+            f"W3 identity byte count: {vector['name']}",
+        )
+        require(
+            base64.b64decode(vector["preimage_base64"], validate=True) == preimage,
+            f"W3 identity preimage: {vector['name']}",
+        )
+        expected = hashlib.sha256(preimage).hexdigest()
+        require(expected == vector["execution_id"], f"W3 identity digest: {vector['name']}")
+        require(expected == identity["execution_id"], f"W3 identity value: {vector['name']}")
+        excluded = set(fixture["framing"]["execution_id"]["excluded_fields"])
+        for variant in vector["excluded_context_variants"]:
+            require(set(variant) == excluded, f"W3 excluded identity fields: {vector['name']}")
+            variant_fact = {**fact, **variant}
+            require(
+                execution_identity_digest(root, variant_fact)
+                == expected,
+                f"W3 identity changed by excluded context: {vector['name']}",
+            )
+
+    for vector in fixture["command_digest_vectors"]:
+        environment_digest = vector["environment"]["capabilities_digest"]
+        if environment_digest is not None:
+            require(
+                environment_digest
+                == environment_capabilities_digest(root, vector["environment"]),
+                f"W3 command environment digest: {vector['name']}",
+            )
+        fact = {
+            "domain": fixture["framing"]["command_digest"]["domain"],
+            "framing_version": fixture["framing"]["command_digest"]["framing_version"],
+            "purpose": fixture["framing"]["command_digest"]["purpose"],
+            "tenant_id": vector["tenant_id"],
+            "session_id": vector["session_id"],
+            "command_spec": vector["command_spec"],
+            "environment": vector["environment"],
+            "operational_policy": vector["operational_policy"],
+        }
+        canonical = jcs_bytes(root, fact)
+        preimage = canonical
+        require(
+            base64.b64decode(vector["canonical_json_base64"], validate=True)
+            == canonical,
+            f"W3 command canonical bytes: {vector['name']}",
+        )
+        require(
+            vector["canonical_json_utf8_bytes"] == len(canonical),
+            f"W3 command byte count: {vector['name']}",
+        )
+        require(
+            base64.b64decode(vector["preimage_base64"], validate=True) == preimage,
+            f"W3 command preimage: {vector['name']}",
+        )
+        digest = hmac.new(
+            base64.b64decode(vector["session_data_key_base64"], validate=True),
+            preimage,
+            hashlib.sha256,
+        ).hexdigest()
+        require(digest == vector["command_digest"], f"W3 command digest: {vector['name']}")
+
+    preparation = fixture["preparation_binding"]
+    base_command = fixture["command_digest_vectors"][0]
+    prepared_fact = {
+        "domain": fixture["framing"]["command_digest"]["domain"],
+        "framing_version": fixture["framing"]["command_digest"]["framing_version"],
+        "purpose": fixture["framing"]["command_digest"]["purpose"],
+        "tenant_id": base_command["tenant_id"],
+        "session_id": base_command["session_id"],
+        "command_spec": preparation["hook_patched_command_spec"],
+        "environment": base_command["environment"],
+        "operational_policy": base_command["operational_policy"],
+    }
+    prepared_canonical = jcs_bytes(root, prepared_fact)
+    prepared_digest = hmac.new(
+        base64.b64decode(base_command["session_data_key_base64"], validate=True),
+        prepared_canonical,
+        hashlib.sha256,
+    ).hexdigest()
+    require(
+        prepared_digest == preparation["prepared_command_digest"],
+        "W3 prepared command digest",
+    )
+    require(
+        preparation["proposal_command_digest"] == base_command["command_digest"]
+        and preparation["prepared_command_digest"] != preparation["proposal_command_digest"],
+        "W3 hook-patched command must replace the proposal digest",
+    )
+    require(
+        preparation["retry_source"]
+        == "first_op_prepared_request_digest_command_digest"
+        and preparation["retry_runs_before_tool_hooks"] is False,
+        "W3 retry command binding",
+    )
+
+    expected_binding = fixture["lookup_binding"]
+    ids = {
+        "operation_key": expected_binding["idempotency_key"],
+        "tenant_id": expected_binding["tenant_id"],
+        "environment_id": expected_binding["environment_id"],
+        "session_id": expected_binding["session_id"],
+        "operation_id": expected_binding["operation_id"],
+        "execution_id": expected_binding["execution_id"],
+    }
+    require(
+        expected_binding["execution_id"] == execution_identity_digest(root, ids),
+        "W3 lookup execution identity",
+    )
+    require(
+        expected_binding["idempotency_key"]
+        == f"{expected_binding['session_id']}/{expected_binding['operation_id']}",
+        "W3 lookup idempotency key",
+    )
+    require(
+        expected_binding["command_digest"]
+        == fixture["command_digest_vectors"][0]["command_digest"],
+        "W3 lookup command digest",
+    )
+
+    lookup_results = {item["name"]: item for item in fixture["lookup_results"]}
+    require(
+        set(lookup_results)
+        == {
+            "not_started_proves_absence_and_allows_one_retry",
+            "running_reuses_original_execution",
+            "exited_reconciles_original_terminal_result",
+            "unknown_transport_or_registry_preserves_unknown",
+        },
+        "W3 lookup status coverage",
+    )
+    expected_disposition = {
+        "not_started": "no_effects_and_retry_once",
+        "running": "reuse_running_execution",
+        "exited": "reconcile_terminal_execution",
+        "unknown": "preserve_unknown",
+    }
+    for item in fixture["lookup_results"]:
+        result = item["result"]
+        validate_provider_lookup_result(root, result)
+        require(result["binding"] == expected_binding, f"W3 lookup binding: {item['name']}")
+        require(
+            item["expected_disposition"]
+            == expected_disposition[result["status"]],
+            f"W3 lookup disposition: {item['name']}",
+        )
+        if result["status"] == "unknown":
+            require(
+                item["transport_available"] is False
+                and item["authenticated"] is False
+                and item["retry_allowed"] is False,
+                "unknown transport must preserve uncertain state",
+            )
+        else:
+            require(
+                item["transport_available"] is True
+                and item["authenticated"] is True,
+                f"W3 authenticated lookup evidence: {item['name']}",
+            )
+        require(
+            item["retry_allowed"] == (result["status"] == "not_started"),
+            f"W3 retry permission: {item['name']}",
+        )
+
+    storage = fixture["lookup_storage_boundary"]
+    retained = storage["retained_evidence"]
+    require(
+        storage["logical_source"] == "lookup_results[].result",
+        "W3 logical lookup source",
+    )
+    validate_schema(
+        retained,
+        load_json(root / "fixtures/session_inbox.schema.json"),
+        load_json(root / "fixtures/session_inbox.schema.json"),
+    )
+    validate_content_refs(retained)
+    provider_lookup = retained["payload"]["provider_lookup"]
+    validate_content_ref(provider_lookup, "provider_evidence.provider_lookup")
+    logical_result = storage["content"]["logical_result"]
+    validate_provider_lookup_result(root, logical_result)
+    require(
+        logical_result == lookup_results["running_reuses_original_execution"]["result"],
+        "W3 retained lookup content",
+    )
+    require(
+        hashlib.sha256(jcs_bytes(root, logical_result)).hexdigest()
+        == storage["content"]["canonical_json_sha256"],
+        "W3 retained lookup content digest",
+    )
+    outer = retained["payload"]
+    binding = logical_result["binding"]
+    require(
+        all(
+            outer[key] == binding[key]
+            for key in ("operation_id", "attempt", "request_digest")
+        ),
+        "W3 retained lookup outer binding",
+    )
+    require(
+        storage["content_owner"]
+        == {
+            "kind": "inbox",
+            "input_id": retained["input_id"],
+            "tenant_id": retained["actor"]["tenant_id"],
+            "session_id": binding["session_id"],
+        }
+        and storage["content_slot"] == "provider_lookup",
+        "W3 retained lookup owner or slot",
+    )
+    require(
+        storage["read_order"]
+        == [
+            "content_owner",
+            "content_slot",
+            "decrypt_and_verify_typed_content",
+            "provider_lookup_result",
+            "outer_binding_and_plan",
+        ],
+        "W3 retained lookup read order",
+    )
+    require(
+        storage["retry_guard"]["not_started_evidence_persisted_before_retry"] is True
+        and storage["retry_guard"]["external_callback_required"] is False,
+        "W3 lookup recovery durability",
+    )
+    require(
+        {case["name"] for case in storage["retry_guard"]["invalid_cases"]}
+        == {
+            "plaintext_lookup_never_enters_storage",
+            "foreign_owner_rejected_before_use",
+            "wrong_slot_rejected_before_use",
+            "logical_binding_mismatch_rejected_before_effect",
+            "unpersisted_not_started_never_retries",
+        },
+        "W3 retained lookup rejection coverage",
+    )
+
+    for case in fixture["invalid_lookup_cases"]:
+        lookup = copy.deepcopy(lookup_results[case["base_lookup"]]["result"])
+        actual_environment = copy.deepcopy(environment)
+        actual_policy = copy.deepcopy(fixture["operational_policy"])
+        target = {
+            "lookup": lookup,
+            "environment": actual_environment,
+            "operational_policy": actual_policy,
+        }[case["patch_target"]]
+        apply_patch_operations(target, case["patch"])
+        try:
+            validate_schema(
+                lookup, schema["$defs"]["ProviderLookupResult"], schema
+            )
+            code = lookup_rejection_code(
+                root,
+                expected_binding,
+                environment,
+                fixture["operational_policy"],
+                lookup,
+                actual_environment,
+                actual_policy,
+                authenticated=case["authenticated"],
+                transport_available=case["transport_available"],
+            )
+            if code is None:
+                validate_provider_lookup_result(root, lookup)
+        except (ValidationError, ValueError, KeyError, IndexError, TypeError):
+            code = "provider_result_invalid"
+        require(code == case["expected_code"], f"W3 invalid case: {case['name']}")
+
+    recovery_cases = {case["name"]: case for case in fixture["recovery_cases"]}
+    require(
+        set(recovery_cases)
+        == {
+            "authenticated_not_started_allows_one_new_attempt",
+            "after_second_submission_not_started_is_query_only",
+            "running_never_starts_again",
+            "exited_never_starts_again",
+            "unknown_never_starts_again",
+        },
+        "W3 recovery case coverage",
+    )
+    for case in fixture["recovery_cases"]:
+        retry = case["lookup_status"] == "not_started" and case["submitted_attempts"] == 1
+        require(
+            case["expected_disposition"]
+            == ("start_new_attempt" if retry else "query_or_evidence"),
+            f"W3 recovery disposition: {case['name']}",
+        )
+        require(
+            case["expected_next_attempt"] == (2 if retry else None),
+            f"W3 recovery attempt bound: {case['name']}",
+        )
+        require(
+            case["reuse_idempotency_key"] and case["reuse_execution_id"],
+            f"W3 recovery binding reuse: {case['name']}",
+        )
+
+    return {
+        "w3_identity_vectors": len(fixture["identity_vectors"]),
+        "w3_command_digest_vectors": len(fixture["command_digest_vectors"]),
+        "w3_lookup_results": len(fixture["lookup_results"]),
+        "w3_invalid_cases": len(fixture["invalid_lookup_cases"]),
+        "w3_recovery_cases": len(fixture["recovery_cases"]),
+    }
+
+
 class Codec:
     def __init__(self, root: Path, documents: Any):
+        self.root = root
         self.record_schema = load_json(root / "fixtures/session_record.schema.json")
         self.inbox_schema = load_json(root / "fixtures/session_inbox.schema.json")
         for schema, kinds in (
@@ -248,7 +915,11 @@ class Codec:
             require(schema.get("$schema") == DRAFT, "schema draft mismatch")
             check_schema_keywords(schema)
             require(
-                {s["properties"]["kind"]["const"] for s in schema["oneOf"]} == kinds,
+                {
+                    branch["allOf"][1]["properties"]["kind"]["const"]
+                    for branch in schema["oneOf"]
+                }
+                == kinds,
                 "schema kind coverage",
             )
         inputs = {json_key(v): v for v in digest_inputs(documents)}
@@ -274,8 +945,26 @@ class Codec:
 
     def validate(self, wire: Any, *, inbox: bool = False) -> None:
         json_value(wire)
-        validate_schema(wire, self.inbox_schema if inbox else self.record_schema)
+        schema = self.inbox_schema if inbox else self.record_schema
+        validate_schema(wire, schema, schema)
+        require("chain_digest" not in wire, "chain_digest belongs to storage envelope")
+        validate_content_refs(wire)
         if inbox:
+            if wire["feature_level"] == 3:
+                require(
+                    wire["kind"] == "provider_evidence",
+                    "level 3 inbox kind mismatch",
+                )
+                validate_content_ref(
+                    wire["payload"]["provider_lookup"],
+                    "provider_evidence.provider_lookup",
+                )
+            validate_content_ref(wire["actor"]["attributes"], "inbox.actor.attributes")
+            proof = wire["admission_proof"]
+            if proof is not None:
+                validate_proof_signature(
+                    proof["admission_signature"], "inbox.admission_signature"
+                )
             if wire["kind"] == "model_selection":
                 require(
                     wire["target_turn_id"] is None and wire["generation"] is None,
@@ -283,6 +972,11 @@ class Codec:
                 )
             return
         kind, p = wire["kind"], wire["payload"]
+        if wire["feature_level"] == 3:
+            require(
+                kind in {"turn_started", "op_planned", "op_prepared"},
+                "level 3 record kind mismatch",
+            )
         require(wire["record_id"] == record_id(wire), "wrong record identity")
         operation = kind.startswith("op_")
         require(
@@ -292,12 +986,62 @@ class Codec:
         require((wire["attempt"] is not None) == operation, "attempt nullability")
         if kind == "session_created":
             require(wire["turn_id"] is None, "creation turn must be null")
+            validate_content_ref(p["principal"]["attributes"], "principal.attributes")
         elif kind not in {"input_applied", "usage_observed"}:
             require(wire["turn_id"] is not None, "turn required")
         if kind == "op_planned":
             require(
                 (p["purpose"] is not None) == (p["op_kind"] == "model"),
                 "purpose nullability",
+            )
+        if kind == "turn_started":
+            requirements = p["requirements"]
+            require_sorted_unique(
+                requirements["capabilities"], "turn_started.requirements.capabilities"
+            )
+            environment = p["environment"]
+            if environment is not None:
+                validate_content_ref(environment["descriptor"], "turn_started.environment.descriptor")
+                if environment["operational_policy"] is not None:
+                    validate_content_ref(
+                        environment["operational_policy"],
+                        "turn_started.environment.operational_policy",
+                    )
+                require_sorted_unique(
+                    environment["environment_capabilities"],
+                    "turn_started.environment.environment_capabilities",
+                )
+                if wire["feature_level"] == 3:
+                    if environment["capabilities_digest"] is not None:
+                        require(
+                            environment["capabilities_digest"]
+                            == environment_capabilities_digest(self.root, environment),
+                            "environment capabilities digest mismatch",
+                        )
+        if kind == "op_planned" and wire["feature_level"] == 3:
+            require(p["op_kind"] == "tool", "level 3 plan must be a tool operation")
+            identity = p["execution_identity"]
+            require(
+                identity["session_id"] == wire["session_id"]
+                and identity["operation_id"] == wire["operation_id"],
+                "execution identity operation mismatch",
+            )
+            require(
+                identity["operation_key"]
+                == f"{wire['session_id']}/{wire['operation_id']}",
+                "execution operation key mismatch",
+            )
+            require(
+                p["idempotency_key"]
+                == f"{wire['session_id']}/{wire['operation_id']}",
+                "execution idempotency key mismatch",
+            )
+            validate_execution_identity(self.root, identity)
+        if kind == "op_prepared" and wire["feature_level"] == 3:
+            require(p["op_kind"] == "tool", "level 3 preparation must be a tool operation")
+            require(
+                p["idempotency_key"] == f"{wire['session_id']}/{wire['operation_id']}",
+                "prepared execution idempotency key mismatch",
             )
         pair = {
             "turn_started": ("definition_digest", "definition"),
@@ -308,14 +1052,24 @@ class Codec:
         }.get(kind)
         if pair:
             require(p[pair[0]] == self.digest(p[pair[1]]), "embedded digest mismatch")
-        child = p.get("attributes", {}).get("child_admission")
-        if child:
-            require(
-                child["definition_digest"] == self.digest(child["definition"]),
-                "child definition digest",
-            )
         if kind == "input_applied":
             self.validate(p["input"], inbox=True)
+            proof = p["input_proof"]
+            admission = p["input"]["admission_proof"]
+            require(
+                (proof is None) == (admission is None),
+                "input proof admission mismatch",
+            )
+            if proof is not None and admission is not None:
+                validate_proof_signature(
+                    proof["signature"], "input_applied.input_proof.signature"
+                )
+                require(
+                    proof["key_id"] == admission["admission_key_id"]
+                    and proof["signature"] == admission["admission_signature"]
+                    and proof["signed_ms"] == admission["admission_signed_ms"],
+                    "input proof does not copy admission proof",
+                )
 
 
 def decode(vector: dict[str, Any]) -> bytes:
@@ -324,6 +1078,591 @@ def decode(vector: dict[str, Any]) -> bytes:
         hashlib.sha256(raw).hexdigest() == vector["sha256"], "invalid vector byte hash"
     )
     return raw
+
+
+def jcs_digest(root: Path, value: Any) -> str:
+    result = subprocess.run(
+        ["node", str(root / "scripts/verify_jcs.mjs"), "--canonicalize"],
+        input=json.dumps([value], ensure_ascii=True, allow_nan=False),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    require(result.returncode == 0, f"canonical encoding failed: {result.stderr[:500]}")
+    raw = base64.b64decode(json.loads(result.stdout)[0], validate=True)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def frame_chain(previous: str, seq: int, record_digest: str) -> str:
+    return hashlib.sha256(
+        bytes.fromhex(previous) + struct.pack(">Q", seq) + bytes.fromhex(record_digest)
+    ).hexdigest()
+
+
+def initial_chain(tenant_id: str, session_id: str) -> str:
+    def length_prefixed(value: str) -> bytes:
+        raw = value.encode("utf-8")
+        return struct.pack(">I", len(raw)) + raw
+
+    return hashlib.sha256(
+        b"vv-agent/S1" + length_prefixed(tenant_id) + length_prefixed(session_id)
+    ).hexdigest()
+
+
+def validate_storage_fixtures(
+    root: Path, codec: Codec, documents: dict[str, Any]
+) -> tuple[int, int]:
+    fixtures = root / "fixtures"
+    storage = documents["session_storage_envelope.json"]
+    storage_schema = documents["session_storage_envelope.schema.json"]
+    validate_schema(storage, storage_schema, storage_schema)
+    require(storage["status"] == "contract-allocation-only", "storage provenance")
+
+    created_tenants: dict[str, str] = {}
+    for node in walk([documents, []]):
+        if (
+            isinstance(node, dict)
+            and node.get("kind") == "session_created"
+            and isinstance(node.get("payload"), dict)
+            and isinstance(node["payload"].get("principal"), dict)
+        ):
+            created_tenants[node["session_id"]] = node["payload"]["principal"][
+                "tenant_id"
+            ]
+
+    accepted_count = rejected_count = 0
+    for case in storage["cases"]:
+        logical = case["logical_record"]
+        digest = jcs_digest(root, logical)
+        require(digest == case["logical_record_digest"], "storage logical digest")
+        codec.validate(logical)
+        envelope = case["envelope"]
+        expected_tenant = created_tenants.get(logical["session_id"])
+        valid = (
+            matches(envelope, storage_schema["$defs"]["Envelope"], storage_schema)
+            and envelope.get("record_digest") == digest
+            and envelope.get("session_id") == logical["session_id"]
+            and envelope.get("tenant_id") == expected_tenant
+            and envelope.get("chain_digest")
+            == frame_chain(
+                case["previous_chain_digest"],
+                envelope.get("seq", 0),
+                case["logical_record_digest"],
+            )
+        )
+        if envelope.get("seq") == 1:
+            valid = valid and case["previous_chain_digest"] == initial_chain(
+                expected_tenant, logical["session_id"]
+            )
+        require(valid == case["accepted"], f"storage case outcome: {case['name']}")
+        if case["accepted"]:
+            accepted_count += 1
+        else:
+            rejected_count += 1
+    return accepted_count, rejected_count
+
+
+def validate_lifecycle_fixtures(
+    root: Path,
+    codec: Codec,
+    documents: dict[str, Any],
+    catalog: dict[str, Any],
+) -> tuple[int, int, int]:
+    fixtures = root / "fixtures"
+    lifecycle = documents["session_storage_lifecycle.json"]
+    schema = documents["session_storage_lifecycle.schema.json"]
+    storage = documents["session_storage_envelope.json"]
+    validate_schema(lifecycle, schema, schema)
+    require(lifecycle["status"] == "contract-allocation-only", "lifecycle provenance")
+
+    accepted_storage = [
+        case
+        for case in storage["cases"]
+        if case["accepted"]
+        and case["logical_record"]["session_id"]
+        == lifecycle["key_capability"]["session_id"]
+    ]
+    storage_by_seq = {case["envelope"]["seq"]: case for case in accepted_storage}
+    head_case = max(accepted_storage, key=lambda case: case["envelope"]["seq"])
+    head = head_case["envelope"]
+    key_id = lifecycle["key_capability"]["key_id"]
+    require(
+        key_id == head_case["logical_record"]["payload"]["workspace"]["key_id"],
+        "key capability binding",
+    )
+
+    destroy_accepted = destroy_rejected = 0
+    for case in lifecycle["destroy_cases"]:
+        request = case["request"]
+        valid = (
+            request["domain"] == "vv-agent/S1/key-destroy"
+            and request["tenant_id"] == lifecycle["key_capability"]["tenant_id"]
+            and request["key_id"] == key_id
+            and case["status"] in {"destroyed", "already_destroyed"}
+            and case["evidence_id"] is not None
+        )
+        require(valid == case["accepted"], f"destroy case outcome: {case['name']}")
+        if case["accepted"]:
+            destroy_accepted += 1
+        else:
+            destroy_rejected += 1
+
+    def tombstone_valid(tombstone: dict[str, Any]) -> bool:
+        return (
+            tombstone["tenant_id"] == head["tenant_id"]
+            and tombstone["session_id"] == head["session_id"]
+            and tombstone["final_seq"] == head["seq"]
+            and tombstone["chain_digest"] == head["chain_digest"]
+            and tombstone["key_id"] == key_id
+            and tombstone["state"] == "complete"
+            and tombstone["scope_root_session_id"] == head["session_id"]
+        )
+
+    require(tombstone_valid(lifecycle["forget_tombstone"]), "forget tombstone")
+    forget_accepted = forget_rejected = 0
+    for case in lifecycle["forget_verification_cases"]:
+        require(
+            tombstone_valid(case["tombstone"]) == case["accepted"],
+            f"forget case outcome: {case['name']}",
+        )
+        if case["accepted"]:
+            forget_accepted += 1
+        else:
+            forget_rejected += 1
+
+    catalog_keys = {entry["key_id"]: entry for entry in catalog["keys"]}
+    catalog_contents = catalog["contents"]
+
+    def export_valid(case: dict[str, Any]) -> bool:
+        header = case["header"]
+        if not matches(header, schema["$defs"]["ExportHeader"], schema):
+            return False
+        if (
+            header["tenant_id"] != head["tenant_id"]
+            or header["session_id"] != head["session_id"]
+            or header["head_seq"] != head["seq"]
+            or header["chain_digest"] != head["chain_digest"]
+        ):
+            return False
+        lines = case["lines"]
+        if any(
+            not matches(line, schema["$defs"]["ExportLine"], schema) for line in lines
+        ):
+            return False
+        if header["content_mode"] == "skeleton" and any(
+            line["line"] == "content" for line in lines
+        ):
+            return False
+        records = [line for line in lines if line["line"] == "record"]
+        inboxes = [line for line in lines if line["line"] == "inbox"]
+        checkpoints = [line for line in lines if line["line"] == "checkpoint"]
+        manifests = [line for line in lines if line["line"] == "manifest"]
+        if len(manifests) != 1 or manifests[0]["head_seq"] != header["head_seq"]:
+            return False
+        if manifests[0]["record_lines"] != len(records):
+            return False
+        if manifests[0]["inbox_lines"] != len(inboxes):
+            return False
+        if manifests[0]["checkpoint_lines"] != len(checkpoints):
+            return False
+        for line in records:
+            record = line["record"]
+            envelope = line["storage_envelope"]
+            codec.validate(record)
+            expected = storage_by_seq.get(envelope["seq"])
+            if expected is None:
+                return False
+            if (
+                envelope["record_digest"] != jcs_digest(root, record)
+                or envelope["session_id"] != record["session_id"]
+                or envelope["chain_digest"] != expected["envelope"]["chain_digest"]
+                or envelope["record_digest"] != expected["envelope"]["record_digest"]
+            ):
+                return False
+        for line in inboxes:
+            codec.validate(line["input"], inbox=True)
+        for line in checkpoints:
+            expected = storage_by_seq.get(line["seq"])
+            if expected is None or line["chain_digest"] != expected["envelope"]["chain_digest"]:
+                return False
+        for line in lines:
+            if line["line"] != "content":
+                continue
+            content = catalog_contents.get(line["content_id"])
+            if (
+                content is None
+                or content["key_id"] != line["key_id"]
+                or content["value"] != line["decoded_value"]
+                or line["key_id"] not in catalog_keys
+            ):
+                return False
+        return True
+
+    export_accepted = export_rejected = 0
+    for case in lifecycle["export_cases"]:
+        require(export_valid(case) == case["accepted"], f"export case outcome: {case['name']}")
+        if case["accepted"]:
+            export_accepted += 1
+        else:
+            export_rejected += 1
+    return destroy_accepted + destroy_rejected, forget_accepted + forget_rejected, export_accepted + export_rejected
+
+
+def validate_trusted_storage(
+    root: Path, codec: Codec, fixture: dict[str, Any]
+) -> int:
+    provenance = fixture["provenance"]
+    require(fixture["status"] == "producer-captured", "trusted fixture status")
+    require(provenance["producer_capture"] is True, "producer capture provenance")
+    require(
+        isinstance(provenance.get("source_revision"), str)
+        and re.fullmatch(r"[0-9a-f]{40}", provenance["source_revision"]) is not None,
+        "producer capture revision",
+    )
+    require(
+        fixture.get("revision") == provenance["source_revision"],
+        "trusted fixture revision",
+    )
+    require(
+        isinstance(provenance.get("source_tree_sha256"), str)
+        and re.fullmatch(r"[0-9a-f]{64}", provenance["source_tree_sha256"])
+        is not None,
+        "producer source tree digest",
+    )
+    require(fixture.get("record_schema_version") == "S1", "record schema capture")
+    require(fixture.get("inbox_schema_version") == "S1", "inbox schema capture")
+    accepted = {case["name"]: case for case in fixture["accepted_cases"]}
+    for case in accepted.values():
+        raw = decode(case)
+        wire = strict_json_loads(raw.decode("utf-8"))
+        require(wire == case["wire"], "trusted wire bytes")
+        require(
+            case["canonical_json_base64"] == case["bytes_base64"],
+            "trusted canonical bytes",
+        )
+        require(case["canonical_json_utf8_bytes"] == len(raw), "trusted byte count")
+        require(case["wire"]["schema_version"] == "S1", "trusted logical schema version")
+        require(case["wire"]["feature_level"] == 1, "trusted logical feature level")
+        require(
+            case["content_refs"] == content_ref_entries(wire),
+            f"trusted ContentRef evidence: {case['name']}",
+        )
+        require(bool(case["content_refs"]), f"trusted case has no ContentRef: {case['name']}")
+        require(
+            case["producer"].startswith("vv_agent.session.records.")
+            and case["producer"].endswith(".encode"),
+            f"trusted producer: {case['name']}",
+        )
+        codec.validate(case["wire"], inbox="record_id" not in case["wire"])
+    for case in fixture["rejected_cases"]:
+        wire = case_base = accepted[case["base"]]["wire"]
+        wire = json.loads(json.dumps(case_base))
+        for operation in case["patch"]:
+            target: Any = wire
+            for part in operation["path"][:-1]:
+                target = target[part]
+            if operation.get("delete"):
+                del target[operation["path"][-1]]
+            else:
+                target[operation["path"][-1]] = operation["set"]
+        try:
+            codec.validate(wire, inbox="record_id" not in wire)
+        except ValidationError:
+            continue
+        raise ValidationError(f"trusted negative accepted: {case['name']}")
+    return len(fixture["rejected_cases"])
+
+
+def _catalog_references(value: Any):
+    for node in walk(value):
+        if (
+            isinstance(node, dict)
+            and set(node) == {"content_id", "mac", "size", "key_id", "labels"}
+            and isinstance(node["content_id"], str)
+        ):
+            yield node
+
+
+def _validate_s1_content_owners(
+    documents: dict[str, Any], streams: dict[str, Any], contents: dict[str, Any]
+) -> set[int]:
+    checked_refs: set[int] = set()
+
+    def check(value: Any, tenant_id: str, session_id: str) -> None:
+        require(isinstance(session_id, str) and bool(session_id), "missing S1 fixture session owner")
+        for reference in _catalog_references(value):
+            _captured_content_entry(contents, reference, (tenant_id, session_id))
+            checked_refs.add(id(reference))
+
+    def check_rows(rows: Any) -> None:
+        for row in rows:
+            session_id = row["session_id"]
+            for node in walk(row):
+                if not isinstance(node, dict) or node.get("schema_version") != "S1":
+                    continue
+                if "record_id" in node:
+                    require(node["session_id"] == session_id, "S1 fixture record owner mismatch")
+                    if node["kind"] == "session_created":
+                        require(
+                            node["payload"]["principal"]["tenant_id"] == S1_CAPTURE_TENANT,
+                            "S1 fixture principal tenant mismatch",
+                        )
+                elif "input_id" in node:
+                    require(node["actor"]["tenant_id"] == S1_CAPTURE_TENANT, "S1 fixture actor tenant mismatch")
+            check(row, S1_CAPTURE_TENANT, session_id)
+
+    vectors = documents["session_codec_vectors.json"]["vectors"]
+    for kind, stream in (("record", "session_records.jsonl"), ("inbox", "session_inbox.jsonl")):
+        # An inbox wire omits its session ID. The producer's vector wrapper
+        # retains it, and the JSONL stream must contain the same wires in order.
+        rows = [v for v in vectors if v["type"] == kind]
+        wires = streams[stream]
+        require(wires == [row["wire"] for row in rows], f"S1 fixture stream mismatch: {stream}")
+        for wire, row in zip(wires, rows, strict=True):
+            check(wire, S1_CAPTURE_TENANT, row["session_id"])
+    check_rows(vectors)
+    check_rows(documents["session_invalid.json"]["source_records"])
+    check_rows(documents["session_compaction.json"]["vectors"])
+    for case in documents["session_semantics.json"]["cases"]:
+        if next(_catalog_references(case), None) is not None:
+            check_rows((case,))
+    for session_id, rows in documents[S1_PROJECTION_CAPTURE]["source_records"].items():
+        check_rows({"session_id": session_id, "wire": row["wire"]} for row in rows)
+    for entry in contents.values():
+        check(entry["value"], entry["tenant_id"], entry["session_id"])
+    return checked_refs
+
+
+def _captured_content_entry(
+    contents: dict[str, Any], reference: dict[str, Any], scope: tuple[str, str]
+) -> dict[str, Any]:
+    content_id = reference["content_id"]
+    entry = contents.get(content_id)
+    require(entry is not None and "tenant_id" in entry, f"missing scoped S1 content: {content_id}")
+    require(
+        (entry["tenant_id"], entry["session_id"], entry["key_id"]) == (*scope, reference["key_id"]),
+        f"S1 content owner mismatch: {content_id}",
+    )
+    return entry
+
+
+def validate_content_catalog(
+    root: Path,
+    documents: dict[str, Any],
+    streams: dict[str, Any],
+    catalog: dict[str, Any],
+) -> None:
+    require(
+        catalog["status"] == "synthetic-contract-fixture", "content catalog provenance"
+    )
+    capture = documents[S1_CONTENT_CAPTURE]
+    contents = dict(catalog["contents"])
+    keys = _catalog_keys(catalog)
+    frames = {}
+    require(
+        set(capture) == {"schema_version", "status", "keys", "contents"}
+        and capture["schema_version"] == "vv-agent.session-content-capture.v1"
+        and capture["status"] == "deterministic-test-fixture",
+        "S1 content capture provenance",
+    )
+    capture_keys = _catalog_keys(capture)
+    require(
+        not keys.keys() & capture_keys.keys(),
+        "S1 content capture repeats a synthetic key",
+    )
+    require(
+        not contents.keys() & capture["contents"].keys(),
+        "S1 content capture repeats a synthetic reference",
+    )
+    require(bool(capture["contents"]), "empty S1 content capture")
+    scopes: dict[str, tuple[str, str]] = {}
+    for content_id, entry in capture["contents"].items():
+        require(
+            set(entry)
+            == {"tenant_id", "session_id", "key_id", "value"},
+            "S1 content capture shape",
+        )
+        tenant_id, session_id, key_id = (
+            entry["tenant_id"],
+            entry["session_id"],
+            entry["key_id"],
+        )
+        require(
+            all(isinstance(v, str) and v for v in (tenant_id, session_id, key_id)),
+            "S1 content capture scope",
+        )
+        require(
+            scopes.setdefault(key_id, (tenant_id, session_id))
+            == (tenant_id, session_id),
+            "S1 content capture key spans scopes",
+        )
+        frames[content_id] = {
+            "domain": "vv-agent/S1/content-mac",
+            "framing_version": 1,
+            "purpose": "content-ref",
+            "tenant_id": tenant_id,
+            "session_id": session_id,
+        }
+    require(
+        scopes.keys() == capture_keys.keys(), "S1 content capture key inventory"
+    )
+    checked_refs = _validate_s1_content_owners(documents, streams, capture["contents"])
+    contents.update(capture["contents"])
+    keys.update(capture_keys)
+    refs_by_id: dict[str, list[dict[str, Any]]] = {}
+    current_documents = {
+        name: document
+        for name, document in documents.items()
+        if document.get("historical_contract_version") != "39.0.0"
+        and name
+        not in {
+            "session_content_catalog.json",
+            "trusted_storage_s1.json",
+            S1_CONTENT_CAPTURE,
+        }
+    }
+    captured_values = [entry["value"] for entry in capture["contents"].values()]
+    for reference in _catalog_references([current_documents, streams, captured_values]):
+        content_id = reference["content_id"]
+        if content_id in frames:
+            require(id(reference) in checked_refs, f"missing S1 fixture reference owner: {content_id}")
+        refs_by_id.setdefault(content_id, []).append(reference)
+    require(
+        refs_by_id.keys() <= contents.keys(),
+        f"unresolved content references: {sorted(refs_by_id.keys() - contents.keys())[:5]}",
+    )
+    require(frames.keys() <= refs_by_id.keys(), "unreferenced S1 content capture")
+    items = sorted(contents.items())
+    plaintexts = jcs_batch(root, [entry["value"] for _, entry in items])
+    framed_bytes = (
+        dict(zip(frames, jcs_batch(root, list(frames.values())), strict=True))
+        if frames
+        else {}
+    )
+    for (content_id, entry), plaintext in zip(items, plaintexts, strict=True):
+        require(entry["key_id"] in keys, f"missing content key: {content_id}")
+        mac_input = (
+            framed_bytes[content_id] + b"\0" + plaintext
+            if content_id in framed_bytes
+            else plaintext
+        )
+        expected = hmac.new(
+            keys[entry["key_id"]],
+            mac_input,
+            hashlib.sha256,
+        ).hexdigest()
+        for reference in refs_by_id.get(content_id, []):
+            require(
+                reference["key_id"] == entry["key_id"], f"content key: {content_id}"
+            )
+            require(reference["mac"] == expected, f"content MAC: {content_id}")
+            require(reference["size"] == len(plaintext), f"content size: {content_id}")
+
+
+def _catalog_keys(catalog: dict[str, Any]) -> dict[str, bytes]:
+    keys = {}
+    for entry in catalog["keys"]:
+        key_id = entry["key_id"]
+        require(
+            set(entry) == {"key_id", "key_base64"} and key_id not in keys,
+            "content catalog key shape",
+        )
+        raw = base64.b64decode(entry["key_base64"], validate=True)
+        require(len(raw) == 32, "content catalog key length")
+        keys[key_id] = raw
+    return keys
+
+
+def hydrate_content_refs(
+    value: Any, catalog: dict[str, Any], *, scope: tuple[str, str] | None = None
+) -> Any:
+    contents = catalog["contents"]
+    if (
+        isinstance(value, dict)
+        and set(value) == {"content_id", "mac", "size", "key_id", "labels"}
+    ):
+        if scope is not None:
+            entry = _captured_content_entry(contents, value, scope)
+            return hydrate_content_refs(entry["value"], catalog, scope=scope)
+        entry = contents.get(value["content_id"])
+        if entry is not None and entry["key_id"] == value["key_id"]:
+            return hydrate_content_refs(entry["value"], catalog)
+    if isinstance(value, dict):
+        return {key: hydrate_content_refs(item, catalog, scope=scope) for key, item in value.items()}
+    if isinstance(value, list):
+        return [hydrate_content_refs(item, catalog, scope=scope) for item in value]
+    return value
+
+
+def validate_logical_compaction_vectors(
+    fixture: dict[str, Any], catalog: dict[str, Any]
+) -> None:
+    sources = {
+        (wire["session_id"], wire["record_id"]): wire
+        for wire in fixture["source_records"]
+    }
+    mutations = {
+        "source_digest": "0" * 64,
+        "prefix_ids": ["forged"],
+        "tail_ids": ["forged"],
+        "replacement": [],
+        "evidence_manifest": {"artifacts": [], "cursors": [], "forged": True},
+    }
+    seen = set()
+    for vector in fixture["logical_vectors"]:
+        sid, mutation = vector["session_id"], vector["mutation"]
+        field = mutation["field"]
+        label = vector["rejection_class"]
+        require(
+            sid in {"summary", "micro"}
+            and field in mutations
+            and label == f"{sid}_compaction_{field}"
+            and vector["layer"] == "logical_fold"
+            and label not in seen
+            and mutation["value"] == mutations[field],
+            f"invalid logical compaction mutation: {label}",
+        )
+        seen.add(label)
+        prefix = [sources.get((sid, record_id)) for record_id in vector["prefix_ids"]]
+        source = sources.get((sid, vector["source_record_id"]))
+        require(
+            bool(prefix)
+            and all(prefix)
+            and prefix[0]["kind"] == "session_created"
+            and len(vector["prefix_ids"]) == len(set(vector["prefix_ids"]))
+            and vector["source_record_id"] not in vector["prefix_ids"]
+            and source is not None
+            and source["kind"] == "context_compacted"
+            and source["payload"]["mode"] == sid,
+            f"unretained logical compaction source: {label}",
+        )
+        payload = hydrate_content_refs(source["payload"], catalog, scope=(S1_CAPTURE_TENANT, sid))
+        require(
+            field in payload and payload[field] != mutation["value"],
+            f"no-op logical compaction mutation: {label}",
+        )
+        reasons = {
+            "source_digest": "compaction source mismatch",
+            "prefix_ids": "compaction identities mismatch",
+            "tail_ids": "compaction identities mismatch",
+            "replacement": "replacement differs from accepted receipt"
+            if sid == "summary"
+            else "invalid micro replacement",
+            "evidence_manifest": "compaction evidence mismatch",
+        }
+        require(
+            vector["reason"] == reasons[field],
+            f"logical compaction rejection reason: {label}",
+        )
+    require(
+        seen
+        == {
+            f"{sid}_compaction_{field}"
+            for sid in ("summary", "micro")
+            for field in mutations
+        },
+        "logical compaction coverage",
+    )
 
 
 def validate_session_fixtures(root: Path) -> dict[str, int]:
@@ -341,8 +1680,37 @@ def validate_session_fixtures(root: Path) -> dict[str, int]:
         except (ValueError, UnicodeError):
             pass
     codec = Codec(root, [documents, streams, decoded])
+    catalog = documents["session_content_catalog.json"]
     counts = Counter()
-    for node in walk([documents, streams]):
+    historical_documents = {
+        name
+        for name, document in documents.items()
+        if document.get("historical_contract_version") == "39.0.0"
+    }
+    require(
+        historical_documents == HISTORICAL_SESSION_FIXTURES,
+        "historical session fixture inventory mismatch",
+    )
+    current_documents = {
+        name: document
+        for name, document in documents.items()
+        if name not in historical_documents
+    }
+    validate_content_catalog(root, documents, streams, catalog)
+    capture = documents[S1_CONTENT_CAPTURE]
+    catalog = {
+        "contents": catalog["contents"] | capture["contents"],
+        "keys": catalog["keys"] + capture["keys"],
+    }
+    validate_logical_compaction_vectors(documents["session_invalid.json"], catalog)
+    require(bool(documents[S1_PROJECTION_CAPTURE]["sessions"]), "empty S1 projection capture")
+    storage_cases = validate_storage_fixtures(root, codec, documents)
+    lifecycle_cases = validate_lifecycle_fixtures(root, codec, documents, catalog)
+    trusted_negatives = validate_trusted_storage(
+        root, codec, documents["trusted_storage_s1.json"]
+    )
+    w3_report = validate_execution_worker_w3(root)
+    for node in walk([current_documents, streams]):
         if not isinstance(node, dict) or not isinstance(node.get("kind"), str):
             continue
         if "record_id" in node and "payload" in node:
@@ -519,4 +1887,12 @@ def validate_session_fixtures(root: Path) -> dict[str, int]:
         for node in walk(strict_json_loads(source)):
             if isinstance(node, dict) and "enum" in node and "archived" in node["enum"]:
                 require(node["enum"] == statuses, "inconsistent thread status enum")
-    return {**counts, "codec_vectors": len(vectors), "invalid_vectors": len(invalid)}
+    return {
+        **counts,
+        "codec_vectors": len(vectors),
+        "invalid_vectors": len(invalid),
+        "storage_envelope_cases": sum(storage_cases),
+        "storage_lifecycle_cases": sum(lifecycle_cases),
+        "trusted_negative_cases": trusted_negatives,
+        **w3_report,
+    }

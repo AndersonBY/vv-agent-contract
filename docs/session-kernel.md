@@ -1,6 +1,6 @@
 # Session kernel
 
-Contract 27.0.0 defines one execution authority: the ordered session log and inbox.
+The ordered session log and inbox define the execution authority.
 MUST, MUST NOT and SHOULD are normative. Logical bytes, admission, authenticity,
 fencing and delivery are public requirements. SQL tables, DDL, Redis keys, store
 constructors, method signatures, connection ownership and thread layout are out of
@@ -13,7 +13,8 @@ scope. There is one current wire, with no historical decoder.
 | `S`, `T` | JSON string; `T` has `minLength=1` (not a trim/nonblank requirement) |
 | `N`, `P` | Integer ≥0 / ≥1, within I-JSON safe integer range; boolean and `1.0` are rejected as integer fields |
 | `B`, `H` | Boolean; exactly 64 lowercase hexadecimal characters (full-match `^[0-9a-f]{64}$`; no trailing newline) |
-| `J`, `V` | Explicit opaque JSON object / any I-JSON value, including null |
+| `J`, `V` | Content-only opaque JSON object / any I-JSON value, including null |
+| `C` | Closed `ContentRef` pointing to encrypted typed content |
 | `X?` | Optional member, omitted when absent; null is allowed only if its type permits it |
 | `X\|null`, `[X]` | Required nullable value; array of X, empty permitted |
 | `{...}` | Closed object; every listed member required unless marked `?` |
@@ -25,13 +26,42 @@ and array elements are not implicitly normalized, trimmed, sorted or deduplicate
 
 | Envelope | Required fields (no other fields) |
 | --- | --- |
-| Record | `schema_version:integer const 1`, `record_id:T`, `kind:record enum`, `session_id:T`, `turn_id:T\|null`, `operation_id:T\|null`, `attempt:P\|null`, `payload:J` selected by kind |
-| InboxItem | `schema_version:integer const 3`, `input_id:T`, `kind:inbox enum`, `target_turn_id:T\|null`, `generation:N\|null`, `available_ms:N`, `payload:J` selected by kind |
+| Record | `schema_version:string const "S1"`, `feature_level:integer 1\|2\|3`, `record_id:T`, `kind:record enum`, `session_id:T`, `turn_id:T\|null`, `operation_id:T\|null`, `attempt:P\|null`, `payload` closed by kind |
+| InboxItem | `schema_version:string const "S1"`, `feature_level:integer 1\|2\|3`, `actor:Principal`, `admission_proof:proof\|null`, `input_id:T`, `kind:inbox enum`, `target_turn_id:T\|null`, `generation:N\|null`, `available_ms:N`, optional `requirements:SessionRequirements`, `payload:J` selected by kind |
 
-The logical record has no top-level sequence, receiving time, writer epoch or
-digest member. Storage supplies ordered positions, timestamps and integrity
-digests separately. `op_started.payload.epoch` is retained dispatch evidence,
-not that excluded storage-envelope epoch. Nullable fields MUST be present.
+The logical record has no top-level sequence, receiving time, record digest, chain
+digest, commit identity or writer epoch. Storage supplies ordered positions,
+record/integrity digests and the chain envelope separately; `chain_digest` is not
+part of logical record bytes or record identity. `op_started.payload.epoch` is
+retained dispatch evidence, not the omitted storage-envelope writer epoch.
+Nullable fields MUST be present.
+Feature level 1 is the unchanged current level-1 byte and behavior shape: it has
+no `session_created.bootstrap` and no `InboxItem.requirements`, and either added
+field at level 1 rejects. Level 2 is allocated only for `session_created` with its
+required `bootstrap`, and for `user`, `follow_up` and `model_selection` with their
+required `requirements`. A level-2 shape for any other record or inbox kind, or a
+level-2 control item missing its field, rejects. Level 3 is allocated only for
+`turn_started`, `op_planned`, `op_prepared`, and the `provider_evidence` inbox kind; a level-3
+shape for any other kind rejects. A level-1 or level-2 worker/reader rejects a
+level-3 record before decoding its body. Existing level-1 and level-2 fixtures
+and producer bytes remain readable without inserting defaults into the logical
+value.
+When a level-1 `user` or `follow_up` input activates in a level-2 session, its
+bytes remain level 1 and the session's trusted `bootstrap` supplies that input's
+pre-admission routing bound; the absent field MUST NOT be interpreted as a
+`(1,null,[])` replacement for the bootstrap.
+An envelope's `feature_level` is a format requirement and is independent of the
+nested `SessionRequirements.level`. The format floor of a session is the maximum
+`feature_level` of every persisted record and every currently stored, unconsumed
+inbox item activated for that session, including an item whose `available_ms` is
+still in the future or which is otherwise not ready for application. "Activated
+inbox" does not mean only ready inputs. A consumed input remains represented by
+its persisted `input_applied` record; an unconsumed item remains part of the floor
+until it is consumed. The floor never decreases. In particular, a level-2
+`session_created` remains a level-2 format even when its trusted `bootstrap.level`
+is 1. Such an inner level does not make the level-2 record decodable or executable
+by a level-1-only reader or worker. A session containing only level-1 envelopes
+retains its original level-1 behavior and floor.
 `operation_id` and `attempt` MUST both be non-null exactly for `op_*` records and
 null otherwise. `session_created.turn_id` MUST be null. All other record kinds
 require a turn except `input_applied` and `usage_observed`, which permit null.
@@ -40,47 +70,48 @@ require a turn except `input_applied` and `usage_observed`, which permit null.
 
 | Kind | Closed payload fields |
 | --- | --- |
-| `session_created` | `principal:T`, `workspace:T`, `parent_session_id:T\|null`, `parent_operation_id:T\|null`, `attributes:J` |
-| `turn_started` | `input_ids:[T]`, `definition:J`, `definition_digest:H`, `handler_version:T`, `budget:J`, `binding:T\|null`, `generation:N` |
-| `input_applied` | `input:InboxItem`, `input_digest:H`, `disposition:applied/rejected/noop/queued`, `reason:T\|null`, `target_operation_id:T\|null`, `target_wait_id:T\|null`, `position:T`, `model_binding?:ModelBinding` |
-| `op_planned` | `op_kind:model/tool/interaction`, `purpose:primary/compaction/session_memory/output_repair\|null`, `request:J`, `request_digest:H`, `context_version:T`, `dependencies:[T]`, `tool:J\|null`, `idempotency_key:T\|null`, `budget_admission:J`, `not_before_ms:N\|null`, `provider_binding:T\|null`, `consumed_unknowns:[ResultId]` |
-| `op_prepared` | `request:J`, `request_digest:H`, `op_kind:tool/interaction`, `tool:J`, `provider_binding:T\|null`, `idempotency_key:T\|null`, `hook_result:V`, `shared_state:J` |
-| `turn_parked` | `interaction_id:T`, `question:S`, `source_operation_id:T`, `source_attempt:P` |
+| `session_created` | `principal:Principal`, `workspace:C`, `parent_session_id:T\|null`, `parent_operation_id:T\|null`, `attributes:C`; level 2 also requires `bootstrap:SessionRequirements` |
+| `turn_started` | `input_ids:[T]`, `definition:C`, `definition_digest:H`, `handler_version:T`, `budget:C`, `binding:T\|null`, `generation:N`, `policy_digest:H\|null`, `requirements:SessionRequirements`, `tokenizer_binding:TokenizerBinding\|null`, `environment:EnvironmentBinding\|null`; level 3 requires non-null `ExecutionEnvironmentBinding` |
+| `input_applied` | `input:InboxItem`, `input_digest:H`, `input_proof:InputProof\|null`, `disposition:applied/rejected/noop/queued`, `reason:C\|null`, `target_operation_id:T\|null`, `target_wait_id:T\|null`, `position:T`, optional `model_binding:C` |
+| `op_planned` | `op_kind:model/tool/interaction`, `purpose:primary/compaction/session_memory/output_repair\|null`, `request:C`, `request_digest:H`, `context_version:T`, `dependencies:[T]`, `tool:C\|null`, `idempotency_key:T\|null`, `budget_admission:C`, `not_before_ms:N\|null`, `provider_binding:T\|null`, `consumed_unknowns:[ResultId]`, `policy_decision:PolicyDecision\|null`; level 3 requires `op_kind=tool`, `execution_identity:ExecutionIdentity` and `command_digest:H` |
+| `op_prepared` | `request:C`, `request_digest:H`, `op_kind:tool/interaction`, `tool:C`, `provider_binding:T\|null`, `idempotency_key:T\|null`, `hook_result:C\|null`, `shared_state:C`, `policy_decision:PolicyDecision\|null`; level 3 requires a tool operation, non-null provider/idempotency fields and the final `command_digest:H` |
+| `turn_parked` | `interaction_id:T`, `question:C`, `source_operation_id:T`, `source_attempt:P` |
 | `op_started` | `dispatch_id:T`, `authorization_version:T`, `epoch:P`, `mode:sync/provider/managed`, `endpoint_id?:T` |
-| `op_parked` | `phase:before_dispatch/after_dispatch`, `handle:Handle`, `poll_at_ms:N\|null`, `deadline_ms:N\|null`, `interaction_result?:J`, `delegation?:Delegation`, `yield_on_steer?:true`, `yieldable_children?:[T]` |
-| `op_completed` | `result:V`, `result_digest:H`, `usage:J`, `shared_state:J\|null`, `evidence:[T]`, `execution_started:B`, `context:normal/correction/audit`, `request_digest:H`, `provider_binding:T\|null`, `yielded_by?:T` |
-| `op_unknown` | `reason:T`, `dispatch_evidence:[T]`, `observation:J`, `retry:retry/stop/manual`, `retry_at_ms:N\|null`, `duplicate_cost_risk:B`, `measurement_missing:B` |
-| `context_compacted` | `source_digest:H`, `prefix_ids:[T]`, `tail_ids:[T]`, `mode:micro/summary/emergency`, `summary_operation_id:T\|null`, `replacement:[V]`, `evidence_manifest:J`, `micro_usage?:{archived_count:N,reclaimed_tokens:N,artifact_failure_count:N}` |
-| `boundary_recorded` | `boundary_id:T`, `stage:boundary enum`, `source_operation_id:T\|null`, `source_digest:H\|null`, `data:J` selected by stage |
-| `usage_observed` | `meter_id:T`, `observation:P`, `mode:cumulative/correction`, `usage:J`, `source:T` |
-| `turn_ended` | `status:completed/failed/cancelled/aborted`, `reason:T\|null`, `result:V`, `adopted_results:[ResultId]`, `budget:J`, `unconfirmed_operations:[T]` |
+| `op_parked` | `phase:before_dispatch/after_dispatch`, `handle:Handle`, `poll_at_ms:N\|null`, `deadline_ms:N\|null`, optional `interaction_result:C`, optional `delegation:Delegation`, `yield_on_steer?:true`, `yieldable_children?:[T]` |
+| `op_completed` | `result:C`, `result_digest:H`, `usage:C`, optional `usage_counts:UsageCounts`, `shared_state:C\|null`, `evidence:C`, `execution_started:B`, `context:normal/correction/audit`, `request_digest:H`, `provider_binding:T\|null`, optional `policy_decision:PolicyDecision`, `yielded_by?:T` |
+| `op_unknown` | `reason:C`, `dispatch_evidence:C`, `observation:C`, `retry:retry/stop/manual`, `retry_at_ms:N\|null`, `duplicate_cost_risk:B`, `measurement_missing:B` |
+| `context_compacted` | `source_digest:H`, `prefix_ids:[T]`, `tail_ids:[T]`, `mode:micro/summary/emergency`, `summary_operation_id:T\|null`, `replacement:[C]`, `evidence_manifest:C`, `micro_usage?:{archived_count:N,reclaimed_tokens:N,artifact_failure_count:N}` |
+| `boundary_recorded` | `boundary_id:T`, `stage:boundary enum`, `source_operation_id:T\|null`, `source_digest:H\|null`, `data` closed by stage with C leaves |
+| `usage_observed` | `meter_id:T`, `observation:P`, `mode:cumulative/correction`, `usage:C`, `source:C` |
+| `turn_ended` | `status:completed/failed/cancelled/aborted`, `reason:C\|null`, `result:C\|null`, `adopted_results:[ResultId]`, `budget:C`, `unconfirmed_operations:[T]` |
 
 `ResultId = {operation_id:T, attempt:P}`. `op_planned.purpose` MUST be non-null
 exactly when `op_kind=model`. Payload validation alone does not impose a
-model-request, ToolExecutionResult or budget schema on `J`/`V`; producer/consumer
-validation and fold rules supply their existing typed boundaries.
+model-request, ToolExecutionResult or budget schema on `ContentRef`; hydration
+validates the original typed content boundary before execution.
 
 ## Inbox payloads
 
 | Kind | Closed payload fields |
 | --- | --- |
-| `user` | `content:V` |
-| `steer` | `content:V` |
-| `follow_up` | `content:V` |
-| `model_selection` | `selection:ModelSelection\|null` |
-| `provider_result` | `operation_id:T`, `attempt:P`, `request_digest:H`, `provider_binding:T\|null`, `result:V`, `usage:J`, `evidence:[T]` |
-| `approval_answer` | `operation_id:T`, `attempt:P`, `request_id:T`, `request_digest:H`, `decision:approve/deny/allow_session/timeout`, `scope:[T]`, `reason?:S`, `metadata?:J` |
-| `child_result` | `session_id:T`, `turn_id:T`, `operation_id:T`, `attempt:P`, `result:V`, `status:completed/failed/cancelled/aborted`, `terminal_seq:P`, `terminal_digest:H` |
+| `user` | `content:C` |
+| `steer` | `content:C` |
+| `follow_up` | `content:C` |
+| `model_selection` | `selection:C\|null` |
+| `provider_result` | `operation_id:T`, `attempt:P`, `request_digest:H`, `provider_binding:T\|null`, `result:C`, `usage:C`, `evidence:C` |
+| `approval_answer` | `operation_id:T`, `attempt:P`, `request_id:T`, `request_digest:H`, `decision:approve/deny/allow_session/timeout`, `scope:C`, optional `reason:C`, `metadata:C`, `policy_digest:H`, `rule_id:T`, `expires_ms:N\|null` |
+| `child_result` | `session_id:T`, `turn_id:T`, `operation_id:T`, `attempt:P`, `result:C\|null`, `status:completed/failed/cancelled/aborted`, `terminal_seq:P`, `terminal_digest:H` |
 | `control` | `action:close/archive/suspend/resume/cancel/abort` |
-| `provider_evidence` | `operation_id:T`, `attempt:P`, `request_digest:H`, `handle:Handle`, optional `yield_on_steer:true` |
+| `provider_evidence` | `operation_id:T`, `attempt:P`, `request_digest:H`, `handle:Handle`, optional `yield_on_steer:true`; level 3 instead requires `provider_lookup:C`, whose typed content is a `ProviderLookupResult`, and carries no parallel handle field |
 
 User content remains opaque at the generic boundary. Kernel reply producers currently use
 `{interaction_id,text}` (optionally operation_id) for ask_user and `{interaction_id,text}` for
 turn-level waits; the target turn/generation is supplied in the envelope.
 
-`provider_result.usage` MUST be a required JSON object, just like
-`op_completed.usage`; `{}` means no observed usage. Missing, null, non-object
-usage and unknown payload members MUST reject. Authentication MUST cover usage
+`provider_result.usage` MUST be a required `ContentRef`, just like
+`op_completed.usage`; after hydration it MUST be a JSON object and `{}` means no
+observed usage. Missing, null or plaintext usage, non-object hydrated usage and
+unknown payload members MUST reject. Authentication MUST cover the encrypted usage
 as well as result and the attempt identity. An authenticated result MUST retain
 usage unchanged in `op_completed.usage`, including normal, correction and audit
 completions. Synchronous model returns and provider submit/query Definitive
@@ -101,20 +132,21 @@ All other result fields and usage remain part of the canonical comparison.
 
 | Type / location | Fields |
 | --- | --- |
-| Provider Handle | `kind:const provider`, `provider:T`, `job_id:T`, `operation_id:T`, `attempt:P`, `request_digest:H`, `evidence:T`, `query_ref:T\|null`, `cancel_ref:T\|null` |
-| Approval Handle | `kind:const approval`, `request_id:T`, `request_digest:H`, `scope:[T]` |
-| User Handle | `kind:const user`, `interaction_id:T`, `question:T` |
+| Provider Handle | `kind:const provider`, `provider:T`, `job_id:C`, `operation_id:T`, `attempt:P`, `request_digest:H`, `evidence:C`, `query_ref:C\|null`, `cancel_ref:C\|null` |
+| Approval Handle | `kind:const approval`, `request_id:T`, `request_digest:H`, `scope:C` |
+| User Handle | `kind:const user`, `interaction_id:T`, `question:C` |
 | Child Handle | `kind:const child`, `session_id:T`, `turn_id:T`, `generation:N`, `background:B`, `delivery_target:DeliveryTarget`, `siblings?:[ChildIdentity]` |
 | DeliveryTarget | `session_id:T`, `turn_id:T`, `generation:N`, `operation_id:T`, `attempt:P` |
 | ChildIdentity | `session_id:T`, `turn_id:T`, `generation:N` |
-| Delegation | `mode:configured/agent_as_tool/background_task/handoff`, `agent_name:T`, `handoff_count:N`, `max_handoffs:N`, `metadata:J` |
+| Delegation | `mode:configured/agent_as_tool/background_task/handoff`, `agent_name:C`, `handoff_count:N`, `max_handoffs:N`, `metadata:C` |
 | `attributes.seed` | Optional `unseen_input_protection:B`, `response_rejection:B`; optional paired `messages:[Message JSON]`, `shared_state:J`; at least one declaration or the pair is required |
 | `attributes.app_server` | `agent_key:S`, `cwd:S\|null`, `metadata:J` |
 | `attributes.child_admission` | `mode:configured/agent_as_tool/background_task/handoff`, `selector:T`, `definition:J`, `definition_digest:H`, `budget:J`, `handler_version:T`, `sub_config:SubConfig\|null`, `exclude_files_pattern:T\|null`, `handoff_count:N`, `max_handoffs:N`, `handoff_metadata:J` |
 | SubConfig | `model:T`, `description:S`, `backend:S\|null`, `system_prompt:S\|null`, `max_cycles:N`, `session_memory_enabled:B`, `exclude_tools:[S]`, `metadata:J`, `denied_side_effects:[T]`, `denied_capability_tags:[T]`, `deny_terminal_tools:B`, `denied_cost_dimensions:[T]` |
 
-Handle is exactly one of its four closed variants. `attributes` remains an explicit
-extension object; `app_server`, `child_admission` and `seed` have additional closed codec validation. The producer retains `attributes.child_handle`;
+Handle is exactly one of its four closed variants. Logical `attributes` is a
+`ContentRef`; its hydrated content remains an explicit extension object, while
+`app_server`, `child_admission` and `seed` retain closed typed validation. The producer retains `attributes.child_handle`;
 the child reducer/authenticator validates that against admission. It MUST NOT be
 described as a third codec-validated attributes schema without corresponding work.
 The codec permits duplicate `siblings`; the fold MUST reject duplicate member
@@ -124,20 +156,27 @@ identities and mismatched creation/delivery targets.
 
 | Stage | Closed `data` fields | Observable boundary |
 | --- | --- | --- |
-| `before_memory` | `messages:[J]`, `shared_state:J` | Retain hook replacement and source digest before compaction |
-| `after_cycle` | `action:continue/steer/stop_non_success`, `steering_messages:[T]`, `disallow_tools:[T]`, `stop:{code:T,message:T}\|null`, `shared_state:J`, `error:T\|null` | Retain composed decision before another dispatch |
-| `memory_started` | `event:J` | Retain MemoryProvider/lifecycle start observation |
-| `memory_completed` | `event:J` | Retain completion and archive statistics |
+| `before_memory` | `messages:[C]`, `shared_state:C` | Retain hook replacement and source digest before compaction |
+| `after_cycle` | `action:continue/steer/stop_non_success`, `steering_messages:[C]`, `disallow_tools:[T]`, `stop:{code:AfterCycleStopCode,message:C}\|null`, `shared_state:C`, `error:C\|null` | Retain composed decision before another dispatch |
+| `memory_started` | `event:C` | Retain MemoryProvider/lifecycle start observation |
+| `memory_completed` | `event:C` | Retain completion and archive statistics |
 | `session_memory_saved` | `state:MemoryState` | Structured memory precedes disposable file projection |
-| `output_checked` | `status:completed/failed/repair`, `reason:T\|null`, `value:V`, `partial_output?:V` | Retain candidate, repair decision and final validation |
-| `budget` | `usage:J`, `exhaustion:J\|null`, `tool_names:[T]` | Retain admission/accounting and exhaustion decision |
+| `output_checked` | `status:completed/failed/repair`, `reason:C\|null`, `value:C`, `partial_output?:C` | Retain candidate, repair decision and final validation |
+| `budget` | `usage:C`, `exhaustion:C\|null`, `tool_names:[T]` | Retain admission/accounting and exhaustion decision |
+
+`AfterCycleStopCode = host.policy_stop/host_stop/hook_stop/stopped`. The public
+hook decision accepts a bounded valid host code, but the ledger S value is closed.
+At commit, a code outside the registered set is recorded as `host_stop`. The
+original diagnostic `"original_code: message"` is stored in the encrypted `error`
+C slot, and `stop.message` remains the message C slot. This applies only to the
+current Python S1 boundary; Rust remains frozen at 23.0.0 and does not support it.
 
 `MemoryState = {entries:[MemoryEntry], last_extracted_message_index:integer≥-1,
 tokens_at_last_extraction:N, initialized:B}`.
 `MemoryEntry = {category:user_intent/decision/file_change/error_fix/key_fact,
-content:T, source_cycle:N, importance:integer in 1..10}`. Both are closed.
-The generic codec does not replace the strict Message, event or budget readers
-inside opaque boundary values.
+content:C, source_cycle:N, importance:integer in 1..10}`. Both are closed. The
+generic codec does not replace the strict Message, event or budget readers after
+hydrating their typed content.
 
 ## Identities, bytes and rejection
 
@@ -181,7 +220,8 @@ Child completion input ID is `child/{child_session_id}/{terminal_record_id}`.
 | `op_completed.result_digest` | `D(result)`; codec compares; usage/evidence remain covered by whole-record digest |
 | `input_applied.input_digest` | `D(input)`; codec also validates the nested kind-specific inbox payload |
 | `op_completed.request_digest`, provider/approval/input request digests | Binding/equality against the appropriate plan/preparation/handle; not a digest of completion payload |
-| Compaction / boundary source digests | Source context and boundary evidence checked by fold/acceptance, not by the generic embedded-digest helper |
+| `context_compacted.source_digest` | `D` of the ordered normalized source Message JSON array; fold acceptance compares the actual source and does not trust the stored digest |
+| Boundary source digests | Source context and boundary evidence checked by fold/acceptance, not by the generic embedded-digest helper |
 | `child_result.terminal_digest` | Whole original child terminal record; authenticate result/status/position and parent/generation |
 
 JCS MUST use UTF-16 code-unit key ordering, standard string escaping, no Unicode
@@ -222,11 +262,139 @@ mapping MUST retain `provider_result_invalid`; rejected model selections MUST
 retain `model_selection_unresolvable`. Execution, admission and retry behavior
 are unchanged. Opaque customer content is not rewritten.
 
-This is a public diagnostic replacement, not a persistence boundary. Record
-schema 1, inbox schema 3, SQL layouts, canonical IDs/digests, existing stored
-bytes, RunEvent v6, App Server v5 and the public API inventory remain unchanged.
-No data migration, store drain, historical decoder or compatibility mode is
-introduced. See [39.0.0 release notes](release-39.0.0.md).
+This is a public diagnostic replacement, not a persistence boundary. Release 39
+recorded the replacement against the then-current record 1 / inbox 3 formats while
+leaving SQL layouts, canonical IDs/digests, stored bytes, RunEvent v6, App Server
+v5 and the public API inventory unchanged. Those format references are release
+history. Current Contract 41 uses the S1 formats above and rejects record 1 /
+inbox 3 without conversion or compatibility mode. See
+[39.0.0 release notes](release-39.0.0.md).
+
+
+## S1 storage allocation
+
+`Principal` is the closed
+`{tenant_id:T,subject_id:T,subject_kind:user|service|agent,attributes:C}` object.
+Creation principal identity is immutable; an inbox actor's tenant MUST equal the
+owning session tenant. A single-tenant host uses `tenant_id="default"` explicitly.
+
+`ContentRef` is closed `{content_id:T,mac:H,size:N,key_id:T,labels:ContentLabels}`.
+`ContentLabels` is closed `{source:[system|user|internal|untrusted],classification:public|internal|confidential|restricted}`. Source order is the listed enum order, duplicates reject, and the inactive P2 default is `source=[]`,
+`classification="internal"`. ContentRef is not a path, URL or plaintext digest.
+
+`InboxAdmissionProof` is null in explicit unsigned local mode or the closed
+`{admission_key_id:T,admission_signature:S,admission_signed_ms:N}` object.
+`InputProof` is null in that mode or the closed
+`{input_seq:P,received_ms:N,key_id:T,signature:S,signed_ms:N}` object copied from
+the original inbox admission. Key ID, signature and signing time MUST equal the
+embedded admission proof; mismatches reject. Signature strings use canonical
+base64; an empty or noncanonical value rejects. Signed deployment configuration
+cannot downgrade a missing proof to unsigned mode.
+
+`SessionRequirements` is closed `{level:P,handler_version:T|null,capabilities:[T]}`.
+The initial level is 1. At level 2 it is the typed control value for
+`session_created.bootstrap` and for the three pre-turn inbox kinds. Missing level-1
+control fields retain the existing default behavior: no bootstrap requirements and
+the runtime's existing level-1 cache default. No default field is materialized in
+old logical bytes, and the `definition.digest` input is unchanged.
+
+Capability IDs are opaque, sorted and duplicate-free with no wildcard or numeric
+ordering. User content, opaque creation or task attributes, executor class names
+and agent names MUST NOT supply or override these values. A non-null trusted
+`handler_version` identifies the handler family directly. A null bootstrap handler
+is permitted only when the host's trusted bootstrap declares an explicit family
+capability in `capabilities`; absence of that capability rejects before routing.
+The runtime's trusted configuration supplies the declared value. It MUST NOT infer
+it from opaque attributes or prompt content.
+
+Level-2 `user`, `follow_up` and `model_selection` requirements are a pre-admission
+capability bound published in the same transaction as the inbox item. They come
+from trusted static declarations and already-frozen handler/model configuration:
+the configured base tools, all potential dynamic tools that may become model-visible
+for that turn, and any explicit trusted host declaration for a custom factory whose
+candidates cannot be enumerated without side effects. A bound MUST cover every tool
+that the eventual turn can enable, and MAY include tools that the compiled turn does
+not use. The publisher MUST NOT run compile to make the bound precise.
+
+`turn_started.requirements` is separate and exact: after the normal single turn
+compile, its stable tags describe the actual model-visible tool subset in the frozen
+definition. The tools metadata map and whole-tool-set digest remain invalid
+substitutes. The actual set MUST be a subset of the pre-admission bound; capabilities
+MUST NOT be lowered in level, and a non-null handler MUST equal the bound handler.
+The clear frozen definition remains in `turn_started.definition`; opaque C content
+cannot carry or override either control value.
+
+`model_selection.requirements` contains model tags only and its non-null handler
+MUST equal the current routing handler (the active turn handler, or the idle cache
+handler); a different handler rejects publication before the input is stored.
+`steer`, provider/result evidence, control and other
+inbox kinds remain level 1 and do not add a control requirement.
+`turn_started.tokenizer_binding` is null or closed
+`{model_identity:T,counting_method:provider_reported|tokenizer,implementation_id:T,
+asset_identity:T,normalization_id:T}`. A replayable counting capability freezes this
+binding and matching worker capability IDs before dispatch.
+
+`turn_started.policy_digest` is `H|null`. `environment` is null or the closed
+`{descriptor:ContentRef,environment_capabilities:[T],capabilities_digest:H|null,
+network_policy_ref_digest:H|null,isolation_policy_ref_digest:H|null,operational_policy:C|null}`
+binding. Environment capabilities are sorted and duplicate-free and remain a
+separate namespace from worker requirements. `operational_policy` MUST be
+`ContentRef|null`; it never places the clear closed C object
+`{network_policy_digest:H,isolation_policy_digest:H}` in the skeleton. Hydration
+validates that object and its operational digests.
+
+At level 3, `turn_started.environment` uses the non-null closed
+`ExecutionEnvironmentBinding`:
+
+```text
+{
+  descriptor:C,
+  environment_id:T, generation:N,
+  isolation:none|container|microvm, network:open|allowlist|none,
+  enforces_network_policy:B, enforces_resource_limits:B, persistent:B,
+  environment_capabilities:[T], capabilities_digest:H|null,
+  network_policy_ref_digest:H|null, isolation_policy_ref_digest:H|null,
+  operational_policy:C
+}
+```
+
+`environment_capabilities` stays separate from worker requirements. A non-null
+`capabilities_digest` is
+`SHA256(JCS({environment_id,generation,isolation,network,enforces_network_policy,
+enforces_resource_limits,persistent,environment_capabilities,
+network_policy_ref_digest,isolation_policy_ref_digest}))`. The policy-reference
+digests are nullable references to committed `ContentRef` values; they are not
+operational-policy digests. The operational object remains inside the C reference
+as specified above.
+
+`PolicyDecision` is null or `{policy_digest:H,rule_id:T,effect:allow|deny|require_approval}`
+at operation plan, preparation and completion. `approval_answer` may carry
+`policy_digest`, `rule_id` and `expires_ms`; approval scope and prose remain C.
+`UsageCounts` is the optional closed `{tokens:TokenCounts|null,budget:BudgetCounts|null}`
+projection. It contains numeric/enumerated accounting and C unit/currency refs;
+the raw upstream usage remains authoritative C. No missing metric is filled with
+zero.
+
+Storage framing is separate from every logical record. The language-neutral
+`fixtures/session_storage_envelope.json` and its schema define the closed envelope
+`{schema_version:"S1",tenant_id,session_id,seq,record_digest,chain_digest,writer_epoch,created_ms}`.
+The initial chain hashes `UTF8("vv-agent/S1")`, then length-prefixed tenant/session
+IDs; each next digest frames the previous 32-byte digest, `U64BE(seq)` and decoded
+`record_digest`. `chain_digest` is excluded from logical record bytes and identity.
+It is storage integrity metadata, not a second execution record and not SQL DDL.
+
+`fixtures/session_storage_lifecycle.json` allocates the independently destroyable
+session-key capability, idempotent destroy outcomes, complete/pending tombstone
+verification, and the versioned JSONL export header. Export version 1 supports
+closed `skeleton` and explicit `include-content` modes with record, inbox, content,
+checkpoint and manifest lines. Skeleton export rejects content lines.
+
+Every envelope and nested S1 object rejects unknown members. Plaintext objects in
+C slots, including workspace, request/tool, results, inbox bodies, provider
+handles/evidence and operational policy, reject at the logical boundary. Old record 1, inbox
+3, SQL schema 1 and unsupported feature levels reject; there is no historical
+decoder, alias or dual-format path. SQL DDL, PostgreSQL RLS and Python symbol
+spellings are not canonical wire fields.
 
 ## Creation seed and reserved metadata
 
@@ -251,6 +419,195 @@ Opaque surrounding metadata cannot override canonical fields. `op_completed.usag
 contains measurements only; its separate required-nullable `shared_state` retains
 JSON state. Other explicitly opaque J/V locations keep their content boundaries.
 
+## Worker requirements and routing cache
+
+Stable capability tags replace whole-tool-set identities:
+
+```text
+tool:<lowerhex SHA256(RFC8785_JCS({name,schema,metadata}))>
+model:<lowerhex SHA256(RFC8785_JCS({backend,model,context_length,max_output_tokens}))>
+```
+
+`schema` is the complete normalized OpenAI function tool object returned by
+`ToolRegistry.get_schema`/`list_openai_schemas`: outer `{type:"function",function}`
+with the actual `function.name`, `description`, `parameters`, `strict` and any
+provider-supported function fields. The `name` member of the tag fact MUST equal
+`schema.function.name`. A parameters schema alone is not the tool schema and
+produces a different tag. `metadata` is normalized `ToolMetadata.to_dict()`, or
+`{}` when absent. A pre-admission bound contains tags
+for the configured base tools and the trusted host-declared potential dynamic/tool
+factory set. It is deliberately conservative and is not an enumeration of all 2^n
+runtime subsets. `definition.capabilities` is a tool-name-to-metadata lookup and is
+never itself a capability list.
+
+The exact `turn_started.requirements` tool tags are computed only from the
+model-visible subset in the actual compiled definition. Hosts MUST derive the bound
+from trusted static declarations without running input guardrails,
+`is_enabled` callbacks, instruction resolution, context providers, file reads or any
+other compile effect. When a custom factory cannot be enumerated without those
+effects, the existing trusted host configuration declares its complete potential
+capability bound explicitly; the implementation MUST NOT infer it from runtime
+class, agent name or opaque attributes.
+
+A worker's supports are computed from the trusted complete tool registry, including
+host-declared dynamic agent tools, plus its trusted model configuration. Extra
+catalog tools do not make a worker incompatible. A schema or normalized metadata
+change produces a different tag.
+
+Tool, model and handler supports are execution capabilities. They are not tenant
+content-read authorization and MUST NOT become a generic record, inbox, projection,
+replay or consumer-ACK gate. Tenant identity, Principal checks, RLS and content-label
+authorization retain their existing rules unchanged. After those checks, an
+authenticated thin client, gateway or projection consumer may read and decode the
+current S1 records and inbox values it is authorized to access even when its host
+has no executor, model or tool capability tags. It MUST still satisfy the same
+format level as an executor; only tool, model and handler execution supports are
+waived for a thin reader.
+
+Feature level 3 is a worker format and execution gate. A level-2 worker or reader
+cannot claim, decode or project a level-3 `turn_started`, `op_planned`, `op_prepared`
+or `provider_evidence` value. A level-3 thin reader may decode it without execution
+supports, but that grants no claim, epoch or provider call. W3 environment and
+command checks remain execution-side checks; they do not turn tenant content
+authorization, RLS or Principal checks into worker-capability checks.
+
+Such a reader still validates the S1 discriminator, its reader format level against
+the record/feature level, and the existing chain, input-proof, cursor or projection
+read dependencies before decoding or projecting. An unknown/future feature level
+rejects before unsafe decode; a level-1-only reader cannot project a level-2 value.
+Those format and dependency checks are distinct from worker support. A projection
+read acquires no execution lease and grants no claim, drive or dispatch authority.
+
+An execution worker claiming or driving a session MUST still fully match the current
+routing cache before it reads run bodies for execution: level, handler, pre-admission
+bound, active actual requirements and applicable model-selection tags. Worker
+acceptance is therefore an execution-side condition, never a requirement imposed on
+every store reader. This boundary adds no reader registry, read capability field or
+alternate permission protocol; implementation wiring MUST remove generic-read use of
+worker acceptance while preserving the existing tenant/Principal/RLS controls.
+
+The model tag fact is the exact four-field atomic resolved model identity
+`{backend,model,context_length,max_output_tokens}`. All four members are present,
+including explicit null capacity limits. Resolved `model_binding.endpoints` is
+removed before identity and endpoint order therefore does not affect the tag.
+Route, credentials and other host-routing data are not tag inputs. A capacity
+change produces a new tag.
+
+When frozen `definition.model_binding` contains `internal`, the primary binding and
+each internal purpose binding are separate atomic model capabilities. Hash each
+binding with the same four-field identity; never hash the `internal` object as one
+model tag. Reusing the same binding across primary/internal purposes emits one
+deduplicated capability tag in the requirements set. A logged `model_selection`
+remains the effective application source; its requirements carry the same trusted
+atomic tag so routing can be checked structurally. Supports come from trusted model
+configuration/catalog. No executor identity is guessed from a runtime class, agent
+name or opaque metadata.
+
+The only persisted routing cache is the existing `sk_session` group
+`{level,handler_version,required_capabilities,active_turn_id}`. It is derived, not
+another execution authority, and adds no active/next row, source sequence/digest
+copy, profile object, registry or SQL major. Recompute it under the session row lock:
+
+The existing `level` column is the maximum of the session's monotonic format floor
+and every routing requirement level applicable to the expected post-boundary cache.
+The format floor is the maximum envelope `feature_level` of all persisted records and
+all currently stored, unconsumed inbox items, including future-unavailable and
+otherwise non-ready inputs. The routing contribution comes from the trusted
+bootstrap, active turn and applicable queued or ready pending inputs under the
+ordering below. Thus an unconsumed future item can raise the format floor without
+being ready to route yet. A level-2 creation or input therefore keeps
+`sk_session.level` at least 2 when idle or after turn end, even if its nested
+requirements level is 1. A level-1-only session keeps the unchanged level-1 default.
+This is the same single cache column: there is no second format-floor column, DDL,
+decoder or persisted active/next state.
+
+| Boundary | Expected cache |
+| --- | --- |
+| Session creation | Copy the trusted level-2 `session_created.bootstrap` initially, or retain existing level-1 defaults when absent. |
+| Turn start | Compile normally once. Before committing `turn_started`, verify the actual requirements are a capability subset of the pre-admission bound, use the same non-null handler and do not lower the level. On success commit the exact actual requirements and `active_turn_id` in that transaction; on failure start no dispatch and record no fabricated terminal. |
+| Input publication, idle | Derive the next route from both existing queued inputs and currently ready pending `user`/`follow_up`/`model_selection` inputs using the complete `apply_input` then `start_turn` order below, then apply effective model-selection model tags. With no eligible input, use bootstrap or the existing level-1 default. |
+| Input publication, active | Keep the active handler and all initial turn requirements. Union model tags from valid applied and pending `model_selection` inputs for this turn. User/follow-up requirements stay pending and do not replace the active route. |
+| Turn end | Commit `turn_ended` and recompute the idle cache from the same combined queued-plus-ready-pending derivation, otherwise bootstrap or the level-1 default, in the same transaction. Preserve the monotonic format floor; level-2 history never falls back to cache level 1. |
+
+Idle routing simulation has two phases. First, process currently ready pending
+inputs in `peek_inbox` `input_seq` order with `apply_input`, repeating until no
+input can be applied. Each applied `user` or `follow_up` becomes queued using its
+typed `requirements`; a `model_selection` follows its existing position and the
+existing pending-batch rule. Only then, sort all queued but unadmitted new-turn
+inputs with `start_turn`'s stable key `kind == "follow_up"`: users precede
+follow-ups while application order is retained within each kind. Therefore an
+existing queued follow-up does not win merely because it is already queued. If an
+h2 follow-up is queued and a later ready h3 user is published, the cache must route
+for h3; the producer first admits h3 as queued across the normal `step()` calls,
+then `start_turn` selects h3 before h2. A cache derived only from the old queued
+row is invalid.
+
+The same derivation uses only inbox order, target/generation metadata and typed
+requirements for this routing decision. It MUST NOT hydrate a pending user or
+model-selection body to decide worker support. If the current worker lacks a ready
+pending item's requirements, it leaves that item pending and does not claim merely
+to process an older queued row; a compatible worker performs the existing
+application. Model selections cannot be moved ahead of or behind their existing
+pending application position.
+
+The relation at turn start is `actual_required ⊆ pre_admission_bound`, never the
+reverse. Input publication and worker routing use the bound and MUST NOT invoke
+compile, guardrails, `is_enabled`, instruction resolution, context providers or
+file reads to make it exact. The selected worker then performs the normal compile
+once. If the resulting actual tags exceed the bound, handler differs or level is
+lower, it MUST NOT dispatch or fabricate a terminal record. It releases the claim
+and exposes a clear unsatisfiable pre-admission-bound configuration error, then
+stops without an automatic retry. The existing producer has already recorded the
+input as `queued` before `start_turn` compiles it, and the current control surface
+cannot safely discard that queued item: cancel/abort require a turn while
+close/archive do not supersede one input. The original inbox bytes MUST remain
+immutable, and publishing another input does not remove the queued item or its
+place in the normal apply-to-exhaustion and stable `start_turn` order. With the
+current flow, correcting the trusted declaration therefore requires a new session.
+Hosts MUST NOT describe a replacement input as recovering this session, replace
+the cache with an unproved value, or treat the cache as a second ledger.
+Recompiling the same input merely to discover a different answer, an automatic
+retry loop, and a new cancel, supersede, input-discard or replacement-input
+protocol are prohibited.
+
+Active selection retains the old model tag while an old-model batch can still be
+queried and adds the new model tag through the existing model-selection boundary.
+It is effective in the current turn at that boundary, not merely in a later turn.
+A worker supporting both models may finish the old batch and apply the selection; a
+worker lacking either tag cannot decode/apply the selection or dispatch against it.
+A handler mismatch rejects publication. There is no second user queue and no
+change to model-selection replay, pending-batch delay or target rules.
+
+The cache may be a valid time projection after the last authenticated boundary of
+the complete captured proof source; it need not equal the source cut's recorded
+time. Before incrementing the writer epoch or granting/renewing an execution lease,
+under the session lock, the host first validates the existing cache as such a
+projection of the complete raw record chain/checkpoints and inbox admission/input
+proofs, using only their structural requirements. Only after that validation does it
+refresh the clock and recompute the expected four-column cache for that same source.
+No C body hydration is needed or permitted for this routing decision. The captured
+source must include the bootstrap and every other item needed for the claimed
+projection; a cut before bootstrap/source publication is incomplete and cannot be
+used to hide understated requirements.
+
+In signed mode, the authenticated capture time used for a projection is never
+earlier than `max(checkpoint.signed_ms, each captured input admission_signed_ms or
+received_ms that contributes to the source)`. An unsigned `created_ms` is not proof
+of the lower time bound. In the explicit weaker no-signature mode, the durable SQL
+metadata rows and their ordering are the trusted source, with the same structural
+completeness and lower-bound projection rules. Weak mode does not make a future
+`available_ms` input ready and does not permit ignoring its stored format floor.
+
+A cache that understates the required handler, tool or model tags or the computed
+format-and-routing level fails integrity before support filtering and before any
+epoch/lease grant. If the locked pre-refresh validation fails, the host MUST reject
+before epoch; refreshing `now` or rewriting the cache first would conceal the bad
+projection. Only after that proof does the trusted full support set route the
+requester. A later hydrated definition or selection is still validated by its own
+typed reader; the cache is not a substitute for that validation. Existing signatures
+and chain are the source proof; no second digest/source state is copied into the
+cache.
+
 ## Admission and authority
 
 | Boundary | Requirement |
@@ -263,6 +620,17 @@ JSON state. Other explicitly opaque J/V locations keep their content boundaries.
 | Consumer cursor | Each named consumer independently retains its acknowledged ordered prefix. A batch MUST retain whole commit boundaries, with inclusive first/last positions. Projection and ACK SHOULD share one host transaction; rollback MUST restore both. |
 | Delivery | External sink delivery before ACK is at least once: a crash can duplicate delivery. Stable event/item/record IDs MUST support deduplication. An ACK proves consumption, not successful external notification or business finalization. |
 | Scheduling | Wake is a hint. Scanning MUST recover due work, unconsumed/queued inputs, dependency changes and consumer lag, including unprojected terminal records. Consumer work does not require an execution lease. No-deadline user/approval waits and unresolved dependencies MUST NOT spin. |
+
+Direct `drive` accepts an optional independently retained expected head,
+identified by final sequence and chain digest. When supplied, the initial fold
+MUST verify that anchor before model or tool dispatch. Every append MUST also
+verify it before durable effects; a mismatch rejects without changing the
+session. A successful commit advances the in-call anchor to the verified new
+head so one drive can complete multiple cycles. Omitting the anchor preserves
+ordinary lease-fenced behavior. A head read from the same session database is not
+independent completeness evidence. This capability belongs to direct `drive`; it
+does not define a new wrapper API, and it is separate from Contract 42 B5 source
+authority.
 
 ## Operations, recovery and inputs
 
@@ -303,6 +671,13 @@ model operation ledger. See [tool summary requests](tool-metadata-and-telemetry.
 | Compaction receipt | Log summary as tools-free `purpose=compaction`; reuse saved receipts, including rejected same-source/mode/tail requests. Verify source/prefix/tail, acceptance, exact replacement and evidence manifest before applying `context_compacted`. Raw records remain immutable. |
 | Prompt-too-long | Retain definitive failed attempt; first forced summary uses configured tail, subsequent emergency retries shrink it. Preserve the three-retry recovery limit and end with CompactionExhaustedError without silent history loss.  |
 | Session Memory | Disabled unless explicitly enabled. Log tools-free extraction and structured state before file projection. The file is disposable and MUST be recoverable before next-turn compile/reload. Accepted compaction notification uses its record ID and consumer deduplication, not a raw summary receipt. |
+
+Contract 41 retains the current compaction source identity. `source_digest` is
+`D([source message JSON in projection order])`; it does not hash a copied head,
+a position-only reference or `prefix_ids`/`tail_ids`. The current captured
+message references remain generic strings and the fold validates their ordered
+source positions and message content. A domain-separated, session-scoped
+reference replacement is a Contract 42 major proposal, not an optional S1 change.
 
 
 
@@ -384,6 +759,116 @@ and recovers by the stable `context.idempotency_key` may declare
 `ToolMetadata.idempotency="supported"`. Retries reuse that key across attempts.
 Otherwise the outcome stays Unknown until trusted evidence reconciles it.
 There is no unconditional exactly-once guarantee.
+
+### W3 execution identity and lookup
+
+Level 3 allocates the W3 command/recovery boundary using existing record kinds.
+For a tool command, the trusted provider reserves the execution identity before
+the first start. The stable operation key is `{session_id}/{operation_id}`. The
+exact RFC 8785 preimage object and `execution_id` are:
+
+```text
+preimage = JCS({
+  domain: "vv-agent/S1/execution-identity",
+  framing_version: 1,
+  operation_key: "{session_id}/{operation_id}",
+  tenant_id,
+  environment_id
+})
+execution_id = SHA256(preimage)
+```
+
+`attempt`, `request_digest`, `dispatch_id` and all clocks are excluded. The
+literal idempotency key remains `{session_id}/{operation_id}` and does not vary
+across attempts or workers. Provider-side deduplication is scoped by
+`(tenant_id,environment_id,idempotency_key)`.
+
+`op_planned` level 3 persists `ExecutionIdentity =
+{operation_key,tenant_id,environment_id,session_id,operation_id,execution_id}`
+plus the opaque proposal `command_digest`. For command digest framing, let
+`command_fact={domain,framing_version,purpose,tenant_id,session_id,command_spec,
+environment,operational_policy}` where `domain` is
+`"vv-agent/S1/command-digest"`, `framing_version` is `1`, `purpose` is
+`"stable-command"`, `command_spec` is the full immutable command object,
+`environment` is exactly `EnvironmentCapabilities.to_dict()` without the C
+descriptor slot, and `operational_policy` is the hydrated closed
+`{network_policy_digest,isolation_policy_digest}` object. The exact digest is:
+
+```text
+preimage = JCS(command_fact)
+command_digest = HMAC-SHA256(session_data_key, preimage)
+```
+
+The session HMAC key is never sent to the remote agent. Attempt/request/dispatch
+identities, clocks and transport credentials are excluded. The operational-policy
+digests stay private inside encrypted content and cannot be replaced by a
+capability or policy-reference digest.
+
+`BeforeTool` can replace the proposed tool-call request. `op_planned` fixes the
+execution identity; it does not make its proposal command digest authoritative
+when the request changes. The first level-3 `op_prepared` records the final
+hydrated request, `request_digest` and `command_digest` computed from that final
+command spec. It inherits the plan's turn, operation, attempt, execution identity,
+provider binding and stable idempotency key. Hooks cannot change those execution
+identities. Retries and restart recovery use the first prepared request, request
+digest and command digest and MUST NOT run command-mutating hooks again. This
+keeps one existing plan/prepared/start state machine; it does not add a second
+preparation record or a new state. Level-1 and level-2 preparation bytes and
+producer behavior are unchanged.
+
+`provider_evidence` level 3 stores only the outer
+`{operation_id,attempt,request_digest,provider_lookup:C}`. `provider_lookup` is
+one encrypted content ref with slot `provider_lookup`; its typed content is
+`{schema_version:"vv-agent.provider-lookup.v1",status,binding,outcome,evidence}`.
+The complete logical result, including `Accepted.handle.job_id/evidence/query_ref/
+cancel_ref`, `Definitive.result/usage/evidence`, and `Unknown.reason`, is C and
+MUST NOT appear in the stored inbox skeleton. Readback first verifies that the
+content owner is that `provider_evidence` input and the slot is exactly
+`provider_lookup`, then verifies content integrity and the logical result. The
+operation, attempt and request digest MUST equal the lookup binding and the
+committed plan; tenant, session, provider, environment and generation MUST match
+the authenticated actor, plan and original turn. Finally, the stable execution
+ID and final prepared command digest are recomputed. No field is used before all
+checks pass.
+
+`input_applied.input` copies that same reference-form inbox item and original
+admission proof; it MUST NOT embed the hydrated lookup result. Consumption and
+proof replay reuse the existing content ref, owner/slot link and inbox row.
+
+The lookup binding additionally carries `idempotency_key,execution_id,
+command_digest,environment_id,generation,provider_id`. The logical result is
+closed to these mappings:
+
+| Status | Provider outcome | Kernel action |
+| --- | --- | --- |
+| `not_started` | null | Record evidence. At most one new ledger attempt may start, reusing the same idempotency key and execution ID. |
+| `running` | `Accepted` with a handle bound to operation, attempt, request, provider, execution, command, environment and generation | Validate the extended logical handle, then reuse that execution. Never start again. |
+| `exited` | `Definitive` with authenticated result, usage and evidence | Reconcile the original operation once without creating a new process. |
+| `unknown` | `Unknown` with evidence | Preserve unknown state. Never infer absence and never retry start. |
+
+For `Accepted`, the extended logical handle is validated only in the decoded
+lookup response. Projecting it into existing `op_parked` stores the existing
+nine-field provider handle (`kind,provider,job_id,operation_id,attempt,
+request_digest,evidence,query_ref,cancel_ref`), with `job_id,evidence,query_ref`
+and `cancel_ref` as C. The dropped `execution_id,command_digest,environment_id,
+generation` are recovered from the original plan and turn, never from a clear
+parked handle. Immediate recovery can therefore use the existing encrypted
+`op_parked.handle.evidence`, `op_completed.result/usage/evidence`, or
+`op_unknown.reason/dispatch_evidence/observation` slots; a provider callback is
+an optional input path, not a recovery prerequisite. No new event, log row or
+evidence store is added.
+
+Transport or registry inability to prove state maps to `unknown`. A valid
+authenticated provider response with a binding or authorization mismatch is a
+deterministic rejection and changes no execution state. A malformed result uses
+`provider_result_invalid`. An authenticated `not_started` response is not enough
+by itself to resend: its encrypted `provider_lookup` evidence MUST commit before
+the retry start is emitted. A crash, rejection, failed persistence, missing
+owner/slot binding, or second submission makes the boundary query/evidence-only.
+The W3 synthetic vectors are in
+`fixtures/execution_worker_w3.json`; they record no producer capture. The fixture
+does not add an HTTP proxy, execution registry, ledger, record kind or second
+outcome enum. Python W3 adoption remains required work.
 
 ### Submission and control
 
@@ -488,7 +973,8 @@ descriptor used by items and event replay.
 
 ### Status
 
-AppThread.status, thread/status and thread/status/changed use one projection:
+The current App Server v5 AppThread.status, thread/status and thread/status/changed
+use one projection:
 idle, running, provider_running, child_running, user_wait, approval_wait,
 retry_backoff, suspended, terminal, archived, closed. Terminal means the last
 turn ended and there is no queued next turn; idle means no turn yet.
@@ -522,7 +1008,8 @@ The frozen model with empty route always reuses its frozen client/config before
 any host hook. CLI and interactive use the same default provider resolver through
 SessionDriver; the App Server additionally binds its host hook.
 Primary call usage and billing identify the actual retained model/backend.
-Record schema 1, inbox schema 3 and SQL schemas are unchanged.
+This resolver behavior uses the current S1 record and inbox envelopes and
+introduces no SQL layout migration or store boundary.
 
 Schema export is self-contained and strict. jsonSchema values are JSON strings;
 current JSON/TypeScript bundle names are listed in app_server_observable.json.
@@ -559,12 +1046,11 @@ metadata.vv_session.model_binding. Resolution and execution use that retained
 logical model; changing endpoint IDs MUST NOT cause binding drift.
 
 Runtime definitions MUST exclude endpoint IDs, including internal model routes.
-New definitions retain both model limits. Existing definitions containing
-endpoints MUST remain readable with record schema 1 and inbox schema 3. When
-checking an existing definition, use its recorded endpoint fields only to
-reproduce its original digest; they MUST NOT be compared with current routing.
-Limits absent from those definitions cannot be checked retroactively. All other
-recorded definition fields and the stored digest remain authoritative.
+Current S1 definitions retain both model limits and reject endpoint-bearing model
+bindings as unknown fields. Endpoint IDs in `op_started.endpoint_id`, request
+`endpoint_order` and retained `input_applied.model_binding` are routing evidence;
+they MUST NOT be treated as runtime-definition fields or compared as model
+identity.
 
 Every new model plan MUST resolve the current client for its purpose. Primary
 plans, including retained selections, use the runtime resolver. Compaction,
@@ -602,7 +1088,7 @@ Canonical evidence: `session_semantics.json` case
 `session_invalid.json` and `app_server_protocol.json`.
 
 
-### App Server context management (v4)
+### App Server context management
 
 `thread/context/read` is a pure projection. It MUST NOT acquire a lease, drive,
 write, acknowledge inputs or call a provider. It returns a SHA-256 contextVersion
@@ -649,6 +1135,14 @@ identity into the existing requested_by summary path. While idle it admits a
 compaction-only turn using existing turn records; that turn makes no primary
 call and adds no user message. While a turn is running it waits for its batch;
 while suspended or waiting for a person it waits for resume/reply. Cancel wins.
+The intent uses the existing `user` input kind and `input_id`. `apply_input`
+records it as `disposition=queued` both while idle and while a turn is active:
+host compaction enters the existing compaction work queue rather than being a
+reply to a parked user wait. It adds no ordinary user text, is consumed once
+under its original input id, and requires no new kind, field, inbox identity or
+storage boundary. Producer evidence MUST include the host-compaction
+`input_applied` record.
+
 The holder MUST preserve concurrently accepted input and cancel. Summary source
 is an immutable prefix; acceptance precedes later context-changing input, so a
 replacement cannot overwrite it. Logged same-source summary receipts are reused.
@@ -669,7 +1163,7 @@ Null means the catalog does not know; false and [] mean known unsupported.
 Never infer support from a model name or provider name. Selection remains only
 thread/model/select.
 
-### App Server completed-boundary forks (30.1)
+### App Server completed-boundary forks
 
 `thread/fork` requires threadId and stable forkId (the client-ID grammar).
 Optional throughTurnId and beforeTurnId are mutually exclusive nonempty turn IDs.
@@ -727,12 +1221,14 @@ reuses the winning bytes after verification. A failed session creation may leave
 only reusable immutable artifact bytes; it never leaves a partial session. It never copies business
 files, snapshots a directory, or creates a worktree. Source artifact retention is
 host-owned and must include surviving forks. Source and fork then admit independent
-turns. Record schema 1, inbox schema 3, SQL schemas and App Server v4 stay unchanged.
+turns. This uses current App Server protocolVersion v5 and the S1 record and inbox
+envelopes, with no SQL layout migration, store boundary or parallel session format.
 
 
 Typed user answers and free-text host replies follow [interactions](interactions.md).
-They reuse the current JSON content extension, record 1, inbox 3 and RunEvent v6;
-no SQL or session store boundary is introduced. Hosts may catch the public
+They use the current JSON content extension, App Server v5, RunEvent v6 and S1
+record and inbox envelopes; no SQL layout migration or new store boundary is
+introduced. Hosts may catch the public
 heartbeat-stopped signal before lease-loss errors when intentionally stopping a
 renewal worker; it never certifies ownership for further execution.
 
@@ -743,16 +1239,20 @@ suffix across compaction, hooks and replay. See [the normative rule](unseen-inpu
 
 ## Yieldable waits
 
-Contract 38.0.0 adds optional `yield_on_steer`, `yieldable_children` park fields
-and `yielded_by` completion evidence. The complete normative rule, including
-atomicity, ordering, callbacks and late work, is [yieldable waits](yieldable-waits.md).
+Contract 38.0.0 introduced the optional `yield_on_steer`, `yieldable_children`
+park fields and `yielded_by` completion evidence. Current Contract 41 applies them
+to S1/W4. The complete normative rule, including atomicity, ordering, callbacks and
+late work, is [yieldable waits](yieldable-waits.md).
 
 ## L1 lease lock ordering
 
-Lease renewal serializes the snapshot, renewal and lease publication under one
-renewal lock. It MUST release the lease-value lock during database I/O and MUST
-NOT acquire the commit lock while renewing. A synchronous poll while the same
-thread owns this latch's commit or renewal lock MUST fail before connection I/O;
-the ownership marker covers acquisition through release, including reentry
-windows and exception cleanup. Other latches and threads remain independent.
-This rule does not add connection ownership or native transaction concurrency.
+The heading preserves the historical Contract 38 anchor. Its process-local
+renewal lock, lease-value lock, commit lock and same-thread reentry exception are
+replaced by current S1/W4 rules and are not current correctness requirements.
+Under W4, each active LeaseKeeper registration schedules renewal independently.
+Its thread opens, reuses, and closes a dedicated connection for lease renewal.
+The worker coordinator and its bounded drive slot each use their own connection.
+Session writes commit only after the transaction verifies the database lease owner,
+epoch, and deadline. The keeper disregards renewal receipts that arrive after
+the previous local safety deadline. Hosts exclusively own the shared raw
+connection for atomic admission and must serialize native transactions on it.

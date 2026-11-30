@@ -4,20 +4,25 @@ import base64
 import copy
 import hashlib
 import json
+import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "clients"))
 import contract_snapshot  # noqa: E402
 import contractctl  # noqa: E402
+import cross_repository_conformance  # noqa: E402
 import record_adoption  # noqa: E402
 
 
@@ -96,7 +101,16 @@ class ContractRepositoryTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
             encoding="utf-8"
         )
+        runner = (ROOT / "scripts/cross_repository_conformance.py").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("path: vv-agent\n", workflow)
+        self.assertIn("cross_repository_conformance.py", workflow)
+        self.assertIn("contract_sha:", workflow)
+        self.assertIn("python_sha:", workflow)
+        self.assertIn("preflight_plan_sha:", workflow)
+        self.assertIn("--expected-plan-sha", workflow)
+        self.assertNotIn("schedule:", workflow)
         for removed in (
             "rust_ref",
             "vv-agent-rs",
@@ -107,11 +121,12 @@ class ContractRepositoryTests(unittest.TestCase):
             "CROSS_HISTORY",
         ):
             self.assertNotIn(removed, workflow)
-        for command in ("uv run pytest", "uv run ruff check .", "uv run ty check"):
-            self.assertIn(command, workflow)
-        self.assertIn("check --source contract", workflow)
-        self.assertIn("check --artifact", workflow)
-        self.assertIn("contract/scripts/contractctl.py --root contract build", workflow)
+        for command in ('"uv", "run",', '"pytest"', '"ruff", "check"', '"ty", "check"'):
+            self.assertIn(command, runner)
+        self.assertIn("check", runner)
+        self.assertIn("--source", runner)
+        self.assertIn("--artifact", runner)
+        self.assertIn("contractctl.py", runner)
 
     def test_record_verified_requires_all_default_branches(self) -> None:
         workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
@@ -121,10 +136,8 @@ class ContractRepositoryTests(unittest.TestCase):
             "- name: Update verified support matrix", maxsplit=1
         )[1].split("- name: Commit verified support matrix", maxsplit=1)[0]
 
-        for input_name in ("contract_ref", "python_ref"):
-            self.assertIn(
-                f'test "${{{{ inputs.{input_name} }}}}" = "main"', recording_step
-            )
+        self.assertIn('git -C contract rev-parse origin/main', recording_step)
+        self.assertIn('git -C vv-agent rev-parse origin/main', recording_step)
 
     def test_validate_workflow_supports_manual_dispatch(self) -> None:
         workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
@@ -138,35 +151,209 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertIn("node scripts/verify_jcs.mjs", workflow)
 
     def test_cross_repository_workflow_runs_canonical_jcs_gate(self) -> None:
-        workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
+        runner = (ROOT / "scripts/cross_repository_conformance.py").read_text(
             encoding="utf-8"
         )
 
-        self.assertIn("node contract/scripts/verify_jcs.mjs", workflow)
+        self.assertIn('"node", "scripts/verify_jcs.mjs"', runner)
 
     def test_cross_repository_workflow_provisions_real_databases(self) -> None:
         workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
             encoding="utf-8"
         )
+        runner = (ROOT / "scripts/cross_repository_conformance.py").read_text(
+            encoding="utf-8"
+        )
         for required in (
             "image: postgres:",
             "pg_isready",
-            "psql -Atc 'SELECT 1'",
             "VV_AGENT_TEST_POSTGRES_DSN:",
-            "job.services.postgres.ports['5432']",
         ):
             self.assertIn(required, workflow)
+        self.assertIn('"psql",', runner)
+        self.assertIn('"-AtX",', runner)
+        self.assertIn('POSTGRES_IMAGE = "postgres:17"', runner)
+        self.assertIn('POSTGRES_SHM_SIZE = "1g"', runner)
+        self.assertIn('"--shm-size"', runner)
+        self.assertIn('"127.0.0.1::5432"', runner)
+        self.assertIn('smoke_env["VV_AGENT_SIM_WORKERS"] = "20"', runner)
+        self.assertIn('"timeout", "90s"', runner)
+        self.assertIn('"run", "--no-sync"', runner)
+        self.assertIn("--shm-size=1g", workflow)
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
         self.assertNotIn("redis", workflow.lower())
+
+    def test_smoke_gate_always_runs_the_full_seed_count(self) -> None:
+        with mock.patch.object(cross_repository_conformance, "run") as execute:
+            cross_repository_conformance.run_remaining_gates(ROOT, {"VV_AGENT_SIM_SEEDS": "1"})
+        smoke = execute.call_args_list[0]
+        self.assertEqual(smoke.kwargs["label"], "run seeded simulation smoke")
+        self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_SEEDS"], "1000")
+
+    def test_local_environment_matches_actions_defaults(self) -> None:
+        with mock.patch.dict(
+            cross_repository_conformance.os.environ,
+            {
+                "PYTEST_ADDOPTS": "-x",
+                "PYTEST_PLUGINS": "local_plugin",
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                "TIKTOKEN_CACHE_DIR": "",
+                "PGPORT": "5432",
+                "VV_AGENT_TEST_POSTGRES_DSN": "postgresql://stale",
+            },
+            clear=False,
+        ):
+            env = cross_repository_conformance.conformance_env()
+
+        for name in (
+            "PYTEST_ADDOPTS",
+            "PYTEST_PLUGINS",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+            "PGPORT",
+            "VV_AGENT_TEST_POSTGRES_DSN",
+        ):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["CI"], "true")
+        self.assertEqual(env["UV_NO_SOURCES"], "1")
+        self.assertEqual(env["VV_AGENT_RUN_LIVE_TESTS"], "0")
+        self.assertTrue(Path(env["TIKTOKEN_CACHE_DIR"]).is_absolute())
+        explicit_dsn = "postgresql://vv_agent:vv_agent_test@127.0.0.1:5432/vv_agent_test"
+        self.assertEqual(
+            cross_repository_conformance.conformance_env(postgres_dsn=explicit_dsn)[
+                "VV_AGENT_TEST_POSTGRES_DSN"
+            ],
+            explicit_dsn,
+        )
+
+    def test_python_preflight_syncs_the_historical_reader_lock(self) -> None:
+        env: dict[str, str] = {}
+        with tempfile.TemporaryDirectory() as temporary:
+            python_root = Path(temporary)
+            with (
+                mock.patch.dict(
+                    cross_repository_conformance.os.environ, {"RUNNER_TEMP": temporary}
+                ),
+                mock.patch.object(cross_repository_conformance, "locked_artifact_url"),
+                mock.patch.object(cross_repository_conformance, "run") as run_command,
+            ):
+                cross_repository_conformance.python_preflight(
+                    ROOT, python_root, python_root / "contract.zip", env, "python3.12"
+                )
+
+        lock = ROOT / "scripts/historical-reader.requirements.txt"
+        self.assertIn("vv-agent[postgres]==0.36.0", lock.read_text(encoding="utf-8"))
+        commands = [call.args[0] for call in run_command.call_args_list]
+        self.assertIn(
+            [
+                "uv", "pip", "sync", "--python", env["VV_AGENT_0360_PYTHON"],
+                "--require-hashes", "--only-binary", ":all:", str(lock),
+            ],
+            commands,
+        )
+
+    def test_node_version_gate_requires_major_22(self) -> None:
+        with mock.patch.object(
+            cross_repository_conformance,
+            "output",
+            return_value="v21.7.0\n",
+        ):
+            with self.assertRaisesRegex(cross_repository_conformance.GateError, "major version 22"):
+                cross_repository_conformance.verify_node22(cwd=ROOT, env={})
+
+    def test_local_postgres_starts_with_docker_run(self) -> None:
+        starter = cross_repository_conformance.LocalPostgres({})
+        with (
+            mock.patch.object(cross_repository_conformance, "require_command"),
+            mock.patch.object(cross_repository_conformance, "run") as run_command,
+            mock.patch.object(
+                cross_repository_conformance,
+                "output",
+                return_value="127.0.0.1:55432\n",
+            ),
+            mock.patch.object(
+                cross_repository_conformance.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0),
+            ),
+        ):
+            starter.__enter__()
+
+        docker_command = run_command.call_args.args[0]
+        self.assertEqual(docker_command[:2], ["docker", "run"])
+        self.assertNotEqual(docker_command[:2], ["docker", "docker"])
+        self.assertIn(cross_repository_conformance.POSTGRES_IMAGE, docker_command)
+
+    def test_parallel_gate_cleans_up_process_groups(self) -> None:
+        # The worker holds a pipe open and ignores TERM. EOF proves that the
+        # worker has actually exited, including when its group leader is gone.
+        popen = subprocess.Popen
+        for mode in ("failed leader", "successful leader", "partial launch"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                read_fd, write_fd = os.pipe()
+                leaders = []
+                worker = (
+                    "import os, signal, time; "
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    f"os.write({write_fd}, b'1'); time.sleep(15)"
+                )
+
+                def launch(command, **kwargs):
+                    if command[-1] == "later":
+                        if mode == "partial launch":
+                            raise OSError("injected launch failure")
+                        if mode == "successful leader":
+                            return popen([sys.executable, "-c", "pass"], **kwargs)
+                    if mode == "partial launch" or command[-1] == "later":
+                        code = worker
+                    else:
+                        code = (
+                            "import subprocess, sys; "
+                            f"subprocess.Popen([sys.executable, '-c', {worker!r}], "
+                            f"pass_fds=({write_fd},)); sys.exit({int(mode == 'failed leader')})"
+                        )
+                    process = popen([sys.executable, "-c", code], pass_fds=(write_fd,), **kwargs)
+                    leaders.append(process)
+                    self.assertTrue(select.select([read_fd], [], [], 4)[0], "worker did not start")
+                    self.assertEqual(os.read(read_fd, 1), b"1")
+                    return process
+
+                try:
+                    with (
+                        mock.patch.object(subprocess, "Popen", side_effect=launch),
+                        mock.patch.object(cross_repository_conformance, "SHARD_TERMINATION_GRACE_SECONDS", 0.3),
+                    ):
+                        args = (Path(tmp), {}, {"assignments": [["first"], ["later"]]}, Path(tmp))
+                        if mode == "successful leader":
+                            cross_repository_conformance.run_parallel_shards(*args)
+                        elif mode == "partial launch":
+                            with self.assertRaisesRegex(OSError, "injected launch failure"):
+                                cross_repository_conformance.run_parallel_shards(*args)
+                        else:
+                            with self.assertRaisesRegex(cross_repository_conformance.GateError, "shard 0 failed"):
+                                cross_repository_conformance.run_parallel_shards(*args)
+                    os.close(write_fd)
+                    write_fd = -1
+                    self.assertTrue(select.select([read_fd], [], [], 1)[0], "worker still alive")
+                    self.assertEqual(os.read(read_fd, 1), b"")
+                finally:
+                    for leader in leaders:
+                        try:
+                            os.killpg(leader.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        leader.wait(timeout=2)
+                    os.close(read_fd)
+                    if write_fd >= 0:
+                        os.close(write_fd)
 
     def test_live_contract_validates(self) -> None:
         report = contractctl.validate_contract(ROOT)
         matrix = json.loads((ROOT / "support-matrix.json").read_text(encoding="utf-8"))
 
-        self.assertEqual(report["version"], "39.0.0")
+        self.assertEqual(report["version"], "41.0.5")
         self.assertEqual(report["domains"], 18)
-        self.assertEqual(report["fixture_files"], 66)
-        self.assertEqual(report["manifest_entries"], 65)
+        self.assertEqual(report["fixture_files"], 78)
+        self.assertEqual(report["manifest_entries"], 77)
         self.assertEqual(report["adoption_status"], matrix["status"])
 
     def test_json_duplicate_object_keys_are_rejected(self) -> None:
@@ -1146,7 +1333,7 @@ class ContractRepositoryTests(unittest.TestCase):
             (ROOT / "fixtures/after_cycle_hook.json").read_text(encoding="utf-8")
         )
 
-        self.assertEqual(fixture["schema_version"], "vv-agent.after-cycle-hook.v2")
+        self.assertEqual(fixture["schema_version"], "vv-agent.after-cycle-hook.v3")
         self.assertEqual(
             fixture["decision"]["action_values"],
             ["continue", "steer", "stop_non_success"],
@@ -1166,6 +1353,19 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertFalse(
             set(fixture["snapshot"]["task_domain_fields_forbidden"])
             & set(fixture["snapshot"]["required_fields"])
+        )
+        persistence = fixture["persistence"]
+        self.assertEqual(
+            persistence["registered_stop_codes"],
+            ["host.policy_stop", "host_stop", "hook_stop", "stopped"],
+        )
+        self.assertEqual(persistence["generic_host_code"], "host_stop")
+        self.assertFalse(persistence["raw_host_code_in_stop_code"])
+        self.assertEqual(persistence["error_slot"], "ContentRef")
+        self.assertEqual(persistence["registered_code_persistence"], "unchanged")
+        self.assertEqual(
+            persistence["host_defined_example"]["persisted_error"],
+            "host.private_policy: Private host policy details remain diagnosable.",
         )
         cases = {case["name"]: case for case in fixture["runner_cases"]}
         self.assertEqual(
@@ -2167,7 +2367,7 @@ class ContractRepositoryTests(unittest.TestCase):
             synced = contract_snapshot.sync_snapshot(args)
             checked = contract_snapshot.check_lock(implementation, "contract.lock.json")
 
-            self.assertEqual(synced["fixture_files"], 66)
+            self.assertEqual(synced["fixture_files"], 78)
             self.assertEqual(checked["contract_revision"], revision)
             contract_snapshot.compare_trees(
                 ROOT / "fixtures", implementation / "tests/fixtures/parity"
