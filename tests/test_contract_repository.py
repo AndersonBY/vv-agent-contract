@@ -210,7 +210,8 @@ class ContractRepositoryTests(unittest.TestCase):
                     for index in range(3)
                 ]
                 parallel = [*retained, *paging_by_backend["sqlite"], *(node for nodes in normal_files for node in nodes)]
-                collected = [*parallel, *runner.SERIAL_NODE_IDS, f"{runner.SERIAL_FILES[0]}::test_serial"]
+                resource_file = "tests/test_model_rejection_lifecycle.py"
+                collected = [*parallel, *runner.SERIAL_NODE_IDS, f"{resource_file}::test_http_resources"]
                 with (
                     mock.patch.object(Path, "is_file", return_value=True),
                     mock.patch.object(runner, "output", return_value="\n".join(collected)),
@@ -223,6 +224,7 @@ class ContractRepositoryTests(unittest.TestCase):
                 self.assertCountEqual([node for nodes in assignments for node in nodes], parallel)
                 self.assertEqual(plan["loads"], [len(nodes) for nodes in assignments])
                 self.assertEqual(plan["serial_files"], list(runner.SERIAL_FILES))
+                self.assertEqual(plan["serial_files"].count(resource_file), 1)
                 self.assertEqual(plan["serial_node_ids"], list(runner.SERIAL_NODE_IDS[:1]))
                 by_node = {node: index for index, nodes in enumerate(assignments) for node in nodes}
                 retained_shard = by_node[retained[0]]

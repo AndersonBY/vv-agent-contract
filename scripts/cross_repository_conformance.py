@@ -47,6 +47,8 @@ SERIAL_FILES = (
     "tests/session/test_model_selection.py",
     "tests/session/test_model_rejection_native.py",
     "tests/session/test_model_rejection_retry_policy.py",
+    # This file compares process-wide file descriptor, socket and thread counts.
+    "tests/test_model_rejection_lifecycle.py",
     "tests/session/test_session_kernel_fixtures.py",
     "tests/session/test_tools_control_parity.py",
     "tests/session/test_children.py",
