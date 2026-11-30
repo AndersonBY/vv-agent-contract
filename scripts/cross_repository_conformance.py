@@ -31,6 +31,11 @@ POSTGRES_DATABASE = "vv_agent_test"
 POSTGRES_IMAGE = "postgres:17"
 POSTGRES_SHM_SIZE = "1g"
 PYTHON_VERSION = Path(__file__).with_name(".python-version").read_text(encoding="ascii").strip()
+TIMED_PYTEST = [
+    "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python", "-P",
+    str(Path(__file__).resolve().with_name("conformance_pytest.py")), "120",
+    "--strict-markers", "-x", "-vv", "-k", "not simulation_smoke",
+]
 HISTORICAL_READER_VERSION = "0.36.0"
 PYTEST_SHARDS = 4
 SHARD_TERMINATION_GRACE_SECONDS = 2.0
@@ -521,22 +526,7 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
             log_path = log_root / f"pytest-shard-{shard}.log"
             with log_path.open("w") as handle:
                 process = subprocess.Popen(
-                    [
-                        "uv",
-                        "run",
-                        "--no-sync",
-                        "--python",
-                        PYTHON_VERSION,
-                        "pytest",
-                        "--strict-markers",
-                        "-x",
-                        "-vv",
-                        "-k",
-                        "not simulation_smoke",
-                        "-o",
-                        "faulthandler_timeout=120",
-                        *nodes,
-                    ],
+                    [*TIMED_PYTEST, *nodes],
                     cwd=python_root,
                     env=env,
                     stdout=handle,
@@ -565,22 +555,7 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
 def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, object]) -> None:
     for index, path in enumerate(SERIAL_FILES):
         run(
-            [
-                "uv",
-                "run",
-                "--no-sync",
-                "--python",
-                PYTHON_VERSION,
-                "pytest",
-                "--strict-markers",
-                "-x",
-                "-vv",
-                "-k",
-                "not simulation_smoke",
-                "-o",
-                "faulthandler_timeout=120",
-                path,
-            ],
+            [*TIMED_PYTEST, path],
             cwd=python_root,
             env=env,
             label=f"run serial gate {index + 1}/{len(SERIAL_FILES)} {path}",
@@ -589,22 +564,7 @@ def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, obj
     assert isinstance(serial_node_ids, list)
     for node_id in serial_node_ids:
         run(
-            [
-                "uv",
-                "run",
-                "--no-sync",
-                "--python",
-                PYTHON_VERSION,
-                "pytest",
-                "--strict-markers",
-                "-x",
-                "-vv",
-                "-k",
-                "not simulation_smoke",
-                "-o",
-                "faulthandler_timeout=120",
-                node_id,
-            ],
+            [*TIMED_PYTEST, node_id],
             cwd=python_root,
             env=env,
             label=f"run serial gate {node_id}",
