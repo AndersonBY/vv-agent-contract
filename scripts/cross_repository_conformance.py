@@ -357,6 +357,8 @@ def python_preflight(
         label="verify published contract artifact",
     )
     run(["uv", "sync", "--locked", "--dev", "--extra", "s3"], cwd=python_root, env=env, label="install locked Python gate dependencies")
+    run(["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "ruff", "check", "."], cwd=python_root, env=env, label="run Python static lint")
+    run(["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "ty", "check", "src"], cwd=python_root, env=env, label="run Python type check")
     run(
         [
             "timeout", "90s", "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python", "-c",
@@ -382,7 +384,7 @@ def python_preflight(
         )
         env["VV_AGENT_0360_PYTHON"] = str(historical_python)
         run([python312, "scripts/check_repository_contracts.py"], cwd=python_root, env=env, label="verify repository contract boundaries")
-        run(["uv", "run", "--python", PYTHON_VERSION, "ruff", "format", "--check", "."], cwd=python_root, env=env, label="verify Python formatting")
+        run(["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "ruff", "format", "--check", "."], cwd=python_root, env=env, label="verify Python formatting")
     except BaseException:
         shutil.rmtree(historical_root, ignore_errors=True)
         raise
@@ -394,7 +396,7 @@ def test_plan(python_root: Path, env: dict[str, str]) -> dict[str, object]:
     if missing_serial_files:
         raise GateError(f"configured serial gate files are missing: {missing_serial_files}")
     collected = output(
-        ["uv", "run", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "--collect-only", "-q", "-k", "not simulation_smoke"],
+        ["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "--collect-only", "-q", "-k", "not simulation_smoke"],
         cwd=python_root,
         env=env,
         label="collect Python conformance tests",
@@ -515,6 +517,7 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
                     [
                         "uv",
                         "run",
+                        "--no-sync",
                         "--python",
                         PYTHON_VERSION,
                         "pytest",
@@ -558,6 +561,7 @@ def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, obj
             [
                 "uv",
                 "run",
+                "--no-sync",
                 "--python",
                 PYTHON_VERSION,
                 "pytest",
@@ -581,6 +585,7 @@ def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, obj
             [
                 "uv",
                 "run",
+                "--no-sync",
                 "--python",
                 PYTHON_VERSION,
                 "pytest",
@@ -610,8 +615,6 @@ def run_remaining_gates(python_root: Path, env: dict[str, str]) -> None:
         env=smoke_env,
         label="run seeded simulation smoke",
     )
-    run(["uv", "run", "--python", PYTHON_VERSION, "ruff", "check", "."], cwd=python_root, env=env, label="run Python static lint")
-    run(["uv", "run", "--python", PYTHON_VERSION, "ty", "check", "src"], cwd=python_root, env=env, label="run Python type check")
     run(
         ["uv", "run", "--python", PYTHON_VERSION, "--no-project", "python", "scripts/install_matrix.py"],
         cwd=python_root,
