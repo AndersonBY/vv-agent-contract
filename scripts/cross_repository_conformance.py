@@ -580,6 +580,7 @@ def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, obj
 def run_remaining_gates(python_root: Path, env: dict[str, str]) -> None:
     smoke_env = dict(env)
     smoke_env["TMPDIR"] = "/dev/shm"
+    smoke_env["VV_AGENT_SIM_SEEDS"] = "1000"
     smoke_env["VV_AGENT_SIM_WORKERS"] = "20"
     run(
         ["timeout", "90s", "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "tests/sim", "-k", "smoke", "-q", "-s"],

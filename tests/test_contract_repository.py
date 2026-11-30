@@ -183,6 +183,13 @@ class ContractRepositoryTests(unittest.TestCase):
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
         self.assertNotIn("redis", workflow.lower())
 
+    def test_smoke_gate_always_runs_the_full_seed_count(self) -> None:
+        with mock.patch.object(cross_repository_conformance, "run") as execute:
+            cross_repository_conformance.run_remaining_gates(ROOT, {"VV_AGENT_SIM_SEEDS": "1"})
+        smoke = execute.call_args_list[0]
+        self.assertEqual(smoke.kwargs["label"], "run seeded simulation smoke")
+        self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_SEEDS"], "1000")
+
     def test_local_environment_matches_actions_defaults(self) -> None:
         with mock.patch.dict(
             cross_repository_conformance.os.environ,
