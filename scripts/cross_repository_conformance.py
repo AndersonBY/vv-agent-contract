@@ -33,6 +33,7 @@ POSTGRES_SHM_SIZE = "1g"
 PYTHON_VERSION = "3.12"
 HISTORICAL_READER_VERSION = "0.36.0"
 PYTEST_SHARDS = 4
+SHARD_TERMINATION_GRACE_SECONDS = 2.0
 SERIAL_FILES = (
     "tests/session/test_admission_heartbeat.py",
     "tests/session/test_capacity.py",
@@ -448,75 +449,85 @@ def plan_digest(plan: dict[str, object]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def stop_shard_groups(processes: list[subprocess.Popen[str]]) -> None:
+    # The uv group leader can exit before its pytest workers.
+    groups = []
+    for process in processes:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        groups.append(process)
+    deadline = time.monotonic() + SHARD_TERMINATION_GRACE_SECONDS
+    while groups:
+        for process in groups.copy():
+            process.poll()  # Reap the leader so it cannot keep the group alive.
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                groups.remove(process)
+        if not groups:
+            break
+        if time.monotonic() >= deadline:
+            for process in groups:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            break
+        time.sleep(0.05)
+    for process in processes:
+        process.wait(timeout=SHARD_TERMINATION_GRACE_SECONDS)
+
+
 def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, object], log_root: Path) -> None:
     assignments = plan["assignments"]
     assert isinstance(assignments, list)
-    processes: list[tuple[int, subprocess.Popen[str], Path]] = []
-    for shard, nodes in enumerate(assignments):
-        assert isinstance(nodes, list)
-        log_path = log_root / f"pytest-shard-{shard}.log"
-        handle = log_path.open("w")
-        process = subprocess.Popen(
-            [
-                "uv",
-                "run",
-                "--python",
-                PYTHON_VERSION,
-                "pytest",
-                "--strict-markers",
-                "-x",
-                "-vv",
-                "-k",
-                "not simulation_smoke",
-                "-o",
-                "faulthandler_timeout=120",
-                *nodes,
-            ],
-            cwd=python_root,
-            env=env,
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
-        )
-        handle.close()
-        processes.append((shard, process, log_path))
-        log(f"started pytest shard {shard} with {len(nodes)} test nodes")
-    all_processes = tuple(processes)
-    failed: tuple[int, int, Path] | None = None
-
-    def terminate_running() -> None:
-        for _shard, process, _log_path in all_processes:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-        for _shard, process, _log_path in all_processes:
-            if process.poll() is None:
-                process.wait()
-
+    processes: dict[int, tuple[subprocess.Popen[str], Path]] = {}
     try:
+        for shard, nodes in enumerate(assignments):
+            assert isinstance(nodes, list)
+            log_path = log_root / f"pytest-shard-{shard}.log"
+            with log_path.open("w") as handle:
+                process = subprocess.Popen(
+                    [
+                        "uv",
+                        "run",
+                        "--python",
+                        PYTHON_VERSION,
+                        "pytest",
+                        "--strict-markers",
+                        "-x",
+                        "-vv",
+                        "-k",
+                        "not simulation_smoke",
+                        "-o",
+                        "faulthandler_timeout=120",
+                        *nodes,
+                    ],
+                    cwd=python_root,
+                    env=env,
+                    stdout=handle,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    start_new_session=True,
+                )
+                processes[shard] = (process, log_path)
+            log(f"started pytest shard {shard} with {len(nodes)} test nodes")
         while processes:
-            remaining: list[tuple[int, subprocess.Popen[str], Path]] = []
-            for shard, process, log_path in processes:
+            for shard, (process, log_path) in list(processes.items()):
                 status = process.poll()
                 if status is None:
-                    remaining.append((shard, process, log_path))
-                elif status:
-                    failed = (shard, status, log_path)
-                    break
-            if failed is not None:
-                terminate_running()
-                break
-            processes = remaining
+                    continue
+                if status:
+                    print(log_path.read_text()[-12000:], file=sys.stderr)
+                    raise GateError(f"pytest shard {shard} failed with exit code {status}")
+                stop_shard_groups([process])
+                del processes[shard]
             if processes:
                 time.sleep(0.25)
-    except BaseException:
-        terminate_running()
-        raise
     finally:
-        if failed is not None:
-            shard, status, log_path = failed
-            print(log_path.read_text()[-12000:], file=sys.stderr)
-            raise GateError(f"pytest shard {shard} failed with exit code {status}")
+        stop_shard_groups([process for process, _ in processes.values()])
 
 
 def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, object]) -> None:

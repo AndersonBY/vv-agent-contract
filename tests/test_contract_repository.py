@@ -4,8 +4,11 @@ import base64
 import copy
 import hashlib
 import json
+import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -273,43 +276,68 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertNotEqual(docker_command[:2], ["docker", "docker"])
         self.assertIn(cross_repository_conformance.POSTGRES_IMAGE, docker_command)
 
-    def test_parallel_gate_terminates_all_later_shards_after_failure(self) -> None:
-        class FakeProcess:
-            def __init__(self, pid: int, exit_code: int | None):
-                self.pid = pid
-                self.exit_code = exit_code
-                self.waited = False
+    def test_parallel_gate_cleans_up_process_groups(self) -> None:
+        # The worker holds a pipe open and ignores TERM. EOF proves that the
+        # worker has actually exited, including when its group leader is gone.
+        popen = subprocess.Popen
+        for mode in ("failed leader", "successful leader", "partial launch"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                read_fd, write_fd = os.pipe()
+                leaders = []
+                worker = (
+                    "import os, signal, time; "
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    f"os.write({write_fd}, b'1'); time.sleep(15)"
+                )
 
-            def poll(self):
-                return self.exit_code
+                def launch(command, **kwargs):
+                    if command[-1] == "later":
+                        if mode == "partial launch":
+                            raise OSError("injected launch failure")
+                        if mode == "successful leader":
+                            return popen([sys.executable, "-c", "pass"], **kwargs)
+                    if mode == "partial launch" or command[-1] == "later":
+                        code = worker
+                    else:
+                        code = (
+                            "import subprocess, sys; "
+                            f"subprocess.Popen([sys.executable, '-c', {worker!r}], "
+                            f"pass_fds=({write_fd},)); sys.exit({int(mode == 'failed leader')})"
+                        )
+                    process = popen([sys.executable, "-c", code], pass_fds=(write_fd,), **kwargs)
+                    leaders.append(process)
+                    self.assertTrue(select.select([read_fd], [], [], 4)[0], "worker did not start")
+                    self.assertEqual(os.read(read_fd, 1), b"1")
+                    return process
 
-            def wait(self):
-                self.waited = True
-                self.exit_code = -15
-                return self.exit_code
-
-        all_processes = [FakeProcess(101, 1), FakeProcess(102, None), FakeProcess(103, None)]
-        processes = list(all_processes)
-        killed: list[int] = []
-
-        def popen(*_args, **_kwargs):
-            return processes.pop(0)
-
-        with tempfile.TemporaryDirectory() as temporary:
-            with (
-                mock.patch.object(cross_repository_conformance.subprocess, "Popen", side_effect=popen),
-                mock.patch.object(cross_repository_conformance.os, "killpg", side_effect=lambda pid, _signal: killed.append(pid)),
-            ):
-                with self.assertRaises(cross_repository_conformance.GateError):
-                    cross_repository_conformance.run_parallel_shards(
-                        Path(temporary),
-                        {},
-                        {"assignments": [["tests/a"], ["tests/b"], ["tests/c"]]},
-                        Path(temporary),
-                    )
-
-        self.assertEqual(killed, [102, 103])
-        self.assertTrue(all(process.waited for process in all_processes[1:]))
+                try:
+                    with (
+                        mock.patch.object(subprocess, "Popen", side_effect=launch),
+                        mock.patch.object(cross_repository_conformance, "SHARD_TERMINATION_GRACE_SECONDS", 0.3),
+                    ):
+                        args = (Path(tmp), {}, {"assignments": [["first"], ["later"]]}, Path(tmp))
+                        if mode == "successful leader":
+                            cross_repository_conformance.run_parallel_shards(*args)
+                        elif mode == "partial launch":
+                            with self.assertRaisesRegex(OSError, "injected launch failure"):
+                                cross_repository_conformance.run_parallel_shards(*args)
+                        else:
+                            with self.assertRaisesRegex(cross_repository_conformance.GateError, "shard 0 failed"):
+                                cross_repository_conformance.run_parallel_shards(*args)
+                    os.close(write_fd)
+                    write_fd = -1
+                    self.assertTrue(select.select([read_fd], [], [], 1)[0], "worker still alive")
+                    self.assertEqual(os.read(read_fd, 1), b"")
+                finally:
+                    for leader in leaders:
+                        try:
+                            os.killpg(leader.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        leader.wait(timeout=2)
+                    os.close(read_fd)
+                    if write_fd >= 0:
+                        os.close(write_fd)
 
     def test_live_contract_validates(self) -> None:
         report = contractctl.validate_contract(ROOT)
