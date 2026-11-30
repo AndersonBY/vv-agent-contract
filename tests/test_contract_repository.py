@@ -190,6 +190,53 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertEqual(smoke.kwargs["label"], "run seeded simulation smoke")
         self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_SEEDS"], "1000")
 
+    def test_wait_paging_plan_distributes_only_sqlite_paging_nodes(self) -> None:
+        runner = cross_repository_conformance
+        wait_file = "tests/session/test_local_wait_declarations.py"
+        paging = f"{wait_file}::test_local_declaration_preserves_inbox_paging_and_consumption_order"
+        for declarations in (("",), ("declared-", "undeclared-")):
+            with self.subTest(declarations=declarations):
+                paging_by_backend = {
+                    backend: [
+                        f"{paging}[{backend}-{declaration}{entry}]"
+                        for declaration in declarations
+                        for entry in ("runner", "interactive", "app_server")
+                    ]
+                    for backend in ("sqlite", "postgres")
+                }
+                retained = [f"{wait_file}::test_other_wait[sqlite]", *paging_by_backend["postgres"]]
+                normal_files = [
+                    [f"tests/test_other_{index}.py::test_first", f"tests/test_other_{index}.py::test_second"]
+                    for index in range(3)
+                ]
+                parallel = [*retained, *paging_by_backend["sqlite"], *(node for nodes in normal_files for node in nodes)]
+                collected = [*parallel, *runner.SERIAL_NODE_IDS, f"{runner.SERIAL_FILES[0]}::test_serial"]
+                with (
+                    mock.patch.object(Path, "is_file", return_value=True),
+                    mock.patch.object(runner, "output", return_value="\n".join(collected)),
+                ):
+                    plan = runner.test_plan(ROOT, {})
+                    self.assertEqual(plan, runner.test_plan(ROOT, {}))
+
+                assignments = plan["assignments"]
+                self.assertEqual(len(assignments), runner.PYTEST_SHARDS)
+                self.assertCountEqual([node for nodes in assignments for node in nodes], parallel)
+                self.assertEqual(plan["loads"], [len(nodes) for nodes in assignments])
+                self.assertEqual(plan["serial_files"], list(runner.SERIAL_FILES))
+                self.assertEqual(plan["serial_node_ids"], list(runner.SERIAL_NODE_IDS[:1]))
+                by_node = {node: index for index, nodes in enumerate(assignments) for node in nodes}
+                retained_shard = by_node[retained[0]]
+                self.assertEqual({by_node[node] for node in retained}, {retained_shard})
+                sqlite_shards = [by_node[node] for node in paging_by_backend["sqlite"]]
+                self.assertEqual(set(sqlite_shards), set(range(runner.PYTEST_SHARDS)) - {retained_shard})
+                for shard in set(sqlite_shards):
+                    self.assertEqual(sqlite_shards.count(shard), len(declarations))
+                for entry in ("runner", "interactive", "app_server"):
+                    entry_shards = {by_node[f"{paging}[sqlite-{declaration}{entry}]"] for declaration in declarations}
+                    self.assertEqual(len(entry_shards), len(declarations))
+                for first, second in normal_files:
+                    self.assertEqual(by_node[first], by_node[second])
+
     def test_local_environment_matches_actions_defaults(self) -> None:
         with mock.patch.dict(
             cross_repository_conformance.os.environ,

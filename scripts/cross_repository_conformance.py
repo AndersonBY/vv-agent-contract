@@ -62,6 +62,10 @@ SPLIT_FILES = {
     "tests/session/test_app_server_interactions.py",
     "tests/session/test_delegation_parity.py",
 }
+WAIT_DECLARATIONS_FILE = "tests/session/test_local_wait_declarations.py"
+SQLITE_WAIT_PAGING_PREFIX = (
+    f"{WAIT_DECLARATIONS_FILE}::test_local_declaration_preserves_inbox_paging_and_consumption_order[sqlite-"
+)
 
 
 class GateError(RuntimeError):
@@ -420,10 +424,28 @@ def test_plan(python_root: Path, env: dict[str, str]) -> dict[str, object]:
         grouped.setdefault(key, []).append(node_id)
     loads = [0] * PYTEST_SHARDS
     assignments = [[] for _ in range(PYTEST_SHARDS)]
+    wait_declarations_shard = None
     for key, nodes in sorted(grouped.items(), key=lambda item: (-len(item[1]), item[0])):
         shard = min(range(PYTEST_SHARDS), key=loads.__getitem__)
         assignments[shard].extend(nodes)
         loads[shard] += len(nodes)
+        if key == WAIT_DECLARATIONS_FILE:
+            wait_declarations_shard = shard
+    if wait_declarations_shard is not None:
+        # Each SQLite case has its own database. Keep heavy PostgreSQL cases together.
+        source = assignments[wait_declarations_shard]
+        sqlite_wait_paging = [node_id for node_id in source if node_id.startswith(SQLITE_WAIT_PAGING_PREFIX)]
+        assignments[wait_declarations_shard] = [node_id for node_id in source if not node_id.startswith(SQLITE_WAIT_PAGING_PREFIX)]
+        loads[wait_declarations_shard] -= len(sqlite_wait_paging)
+        sqlite_shards = sorted(
+            (shard for shard in range(PYTEST_SHARDS) if shard != wait_declarations_shard),
+            key=loads.__getitem__,
+        )
+        # Keep both declaration modes for a slow entry point off the same shard.
+        for index, node_id in enumerate(sorted(sqlite_wait_paging, key=lambda node_id: node_id.rsplit("-", 1)[-1])):
+            shard = sqlite_shards[index % len(sqlite_shards)]
+            assignments[shard].append(node_id)
+            loads[shard] += 1
     if any(not nodes for nodes in assignments):
         raise GateError(f"pytest shard assignment is empty: {loads}")
     serial_coverage = {
