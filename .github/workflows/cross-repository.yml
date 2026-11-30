@@ -49,7 +49,6 @@ jobs:
           --health-retries 5
     env:
       UV_NO_SOURCES: "1"
-      UV_PYTHON: "3.12"
       VV_AGENT_RUN_LIVE_TESTS: "0"
       PYTEST_SHARDS: "4"
       PYTHONPATH: ${{ github.workspace }}/vv-agent
@@ -89,7 +88,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version-file: contract/scripts/.python-version
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -112,7 +111,7 @@ jobs:
           PGPORT: ${{ job.services.postgres.ports['5432'] }}
           VV_AGENT_TEST_POSTGRES_DSN: postgresql://vv_agent:vv_agent_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vv_agent_test
         run: |
-          python3.12 contract/scripts/cross_repository_conformance.py \
+          python contract/scripts/cross_repository_conformance.py \
             --ci \
             --contract-root contract \
             --python-root vv-agent \
@@ -144,12 +143,12 @@ jobs:
           test "$(git -C vv-agent rev-parse origin/main)" = "${{ inputs.python_sha }}"
           python_revision="$(git -C vv-agent rev-parse HEAD)"
           run_url="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          python3 contract/scripts/record_adoption.py \
+          python contract/scripts/record_adoption.py \
             --root contract \
             --python-revision "$python_revision" \
             --run-url "$run_url"
-          python3 contract/scripts/contractctl.py --root contract validate
-          python3 -m unittest discover -s contract/tests
+          python contract/scripts/contractctl.py --root contract validate
+          python -m unittest discover -s contract/tests
 
       - name: Commit verified support matrix
         if: inputs.record_verified == true

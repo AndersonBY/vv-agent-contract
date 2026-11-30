@@ -3,7 +3,7 @@
 
 The local and GitHub Actions paths deliberately share this runner so that the
 test collection, shard assignment, database settings, and gate commands cannot
-drift independently.
+drift independently. Launch the runner with the Python in scripts/.python-version.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ POSTGRES_PASSWORD = "vv_agent_test"
 POSTGRES_DATABASE = "vv_agent_test"
 POSTGRES_IMAGE = "postgres:17"
 POSTGRES_SHM_SIZE = "1g"
-PYTHON_VERSION = "3.12"
+PYTHON_VERSION = Path(__file__).with_name(".python-version").read_text(encoding="ascii").strip()
 HISTORICAL_READER_VERSION = "0.36.0"
 PYTEST_SHARDS = 4
 SHARD_TERMINATION_GRACE_SECONDS = 2.0
@@ -154,15 +154,15 @@ def verify_node22(*, cwd: Path, env: dict[str, str]) -> None:
         raise GateError(f"Node.js version is {version!r}, expected major version 22")
 
 
-def resolve_python312(*, cwd: Path, env: dict[str, str]) -> str:
-    executable = output(["uv", "python", "find", PYTHON_VERSION], cwd=cwd, env=env, label="resolve Python 3.12")
-    executable = executable.strip()
-    if not executable:
-        raise GateError("uv did not resolve a Python 3.12 executable")
-    version = output([executable, "-c", "import sys; print('.'.join(map(str, sys.version_info[:2])))"], cwd=cwd, env=env, label="verify Python 3.12").strip()
+def verify_python(command: list[str], *, cwd: Path, env: dict[str, str], label: str) -> None:
+    version = output(
+        [*command, "-c", "import platform; print(platform.python_version())"],
+        cwd=cwd,
+        env=env,
+        label=f"verify {label} interpreter",
+    ).strip()
     if version != PYTHON_VERSION:
-        raise GateError(f"resolved Python executable reports {version}, expected {PYTHON_VERSION}")
-    return executable
+        raise GateError(f"{label} interpreter reports {version}, expected {PYTHON_VERSION}")
 
 
 def check_remote_revision(root: Path, expected: str, label: str, *, env: dict[str, str]) -> None:
@@ -357,6 +357,12 @@ def python_preflight(
         label="verify published contract artifact",
     )
     run(["uv", "sync", "--locked", "--dev", "--extra", "s3"], cwd=python_root, env=env, label="install locked Python gate dependencies")
+    verify_python(
+        ["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python"],
+        cwd=python_root,
+        env=env,
+        label="pytest project",
+    )
     run(["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "ruff", "check", "."], cwd=python_root, env=env, label="run Python static lint")
     run(["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "ty", "check", "src"], cwd=python_root, env=env, label="run Python type check")
     run(
@@ -372,6 +378,7 @@ def python_preflight(
     try:
         run(["uv", "venv", "--python", PYTHON_VERSION, str(historical_root)], cwd=python_root, env=env, label="create historical compatibility environment")
         historical_python = historical_root / "bin" / "python"
+        verify_python([str(historical_python)], cwd=python_root, env=env, label="historical reader")
         run(
             [
                 "uv", "pip", "sync", "--python", str(historical_python),
@@ -716,7 +723,8 @@ def main() -> int:
         }
     )
     verify_node22(cwd=contract_root, env=env)
-    python312 = resolve_python312(cwd=contract_root, env=env)
+    python312 = sys.executable
+    verify_python([python312], cwd=contract_root, env=env, label="conformance runner")
     if args.trigger_ci:
         check_remote_revision(contract_root, args.contract_sha, "Contract revision", env=env)
         check_remote_revision(python_root, args.python_sha, "Python revision", env=env)

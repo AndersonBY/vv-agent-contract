@@ -280,6 +280,7 @@ class ContractRepositoryTests(unittest.TestCase):
                 mock.patch.dict(
                     cross_repository_conformance.os.environ, {"RUNNER_TEMP": temporary}
                 ),
+                mock.patch.object(cross_repository_conformance, "verify_python"),
                 mock.patch.object(cross_repository_conformance, "locked_artifact_url"),
                 mock.patch.object(cross_repository_conformance, "run") as run_command,
             ):
@@ -297,6 +298,12 @@ class ContractRepositoryTests(unittest.TestCase):
             ],
             commands,
         )
+
+    def test_conformance_rejects_python_patch_drift(self) -> None:
+        gate = cross_repository_conformance
+        with mock.patch.object(gate, "output", return_value="3.12.12\n"):
+            with self.assertRaisesRegex(gate.GateError, r"pytest project interpreter reports 3\.12\.12, expected"):
+                gate.verify_python(["python"], cwd=ROOT, env={}, label="pytest project")
 
     def test_node_version_gate_requires_major_22(self) -> None:
         with mock.patch.object(
