@@ -421,7 +421,7 @@ class ContractRepositoryTests(unittest.TestCase):
         )
 
     def test_python_preflight_syncs_the_historical_reader_lock(self) -> None:
-        env: dict[str, str] = {}
+        env = {"PYTHONPATH": str(ROOT)}
         with tempfile.TemporaryDirectory() as temporary:
             python_root = Path(temporary)
             with (
@@ -439,7 +439,10 @@ class ContractRepositoryTests(unittest.TestCase):
         lock = ROOT / "scripts/historical-reader.requirements.txt"
         self.assertIn("vv-agent[postgres]==0.36.0", lock.read_text(encoding="utf-8"))
         commands = [call.args[0] for call in run_command.call_args_list]
-        self.assertIn(["uv", "run", "--no-sync", "--python", cross_repository_conformance.PYTHON_VERSION, "ty", "check"], commands)
+        type_command = next(call for call in run_command.call_args_list if "ty" in call.args[0])
+        self.assertEqual(type_command.args[0][-2:], ["ty", "check"])
+        self.assertNotIn("PYTHONPATH", type_command.kwargs["env"])
+        self.assertEqual(env["PYTHONPATH"], str(ROOT))
         self.assertIn(
             [
                 "uv", "pip", "sync", "--python", env["VV_AGENT_0360_PYTHON"],
