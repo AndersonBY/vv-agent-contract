@@ -95,6 +95,8 @@ class SessionKernelContractTests(unittest.TestCase):
 
     def test_compaction_counting_rejects_malformed_measurements(self) -> None:
         fixture = contractctl.load_json(ROOT / "fixtures/session_compaction_counting.json")
+        with self.assertRaisesRegex(session.ValidationError, "counting evidence allocation contract version"):
+            session.validate_compaction_counting(ROOT, self.codec.record_schema, fixture | {"contract_version": "41.1.0"})
         for mode, scenario in fixture["modes"].items():
             body = scenario["body"]
             old = body["observations"]
@@ -123,6 +125,8 @@ class SessionKernelContractTests(unittest.TestCase):
     def test_compaction_counting_producer_checks_owner_and_signature(self) -> None:
         capture = contractctl.load_json(ROOT / "fixtures/session_compaction_counting_producer.json")
         self.assertEqual(session.validate_compaction_counting_producer(ROOT, capture), 3)
+        with self.assertRaisesRegex(session.ValidationError, "counting producer provenance"):
+            session.validate_compaction_counting_producer(ROOT, capture | {"contract_version": "42.0.0"})
         for field, member, replacement, message in (
             ("owner", "slot", "evidence_manifest", "receipt owner or scope"),
             ("checkpoint", "signature", base64.b64encode(bytes(64)).decode(), "checkpoint: signature"),

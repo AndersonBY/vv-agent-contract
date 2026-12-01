@@ -1682,6 +1682,7 @@ def validate_counting_evidence(
 def validate_compaction_counting(
     root: Path, record_schema: dict[str, Any], document: dict[str, Any]
 ) -> None:
+    require(document["contract_version"] == "42.0.0", "counting evidence allocation contract version")
     require(document["status"] == "contract-allocation-only", "counting evidence status")
     require(
         document["provenance"]["producer_capture"] is False

@@ -31,8 +31,9 @@ The [B5 source-authority proposal](contract-42-b5-source-authority.md) remains
 deferred. Existing compaction identities and their digest preimages remain valid.
 
 [`session_compaction_counting.json`](../fixtures/session_compaction_counting.json)
-retains the synthetic allocation vectors for schema, digest, turn admission and
-routing. The separate [producer capture](../fixtures/session_compaction_counting_producer.json)
+contains the 42.0.0 synthetic allocation vectors for schema, digest, turn admission
+and routing. The separate [producer capture](../fixtures/session_compaction_counting_producer.json)
+retains its historical `41.1.0` input version and
 comes from signed SQLite file runs of the actual Python producer for summary,
 emergency and micro compaction. It records the committed ledger prefix,
 checkpoint and admission proof, retained `counting_evidence` owner and body,
