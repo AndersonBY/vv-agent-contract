@@ -303,11 +303,25 @@ No Rust support is claimed for the current boundary.
 contract-allocation-only. They have no producer capture and are excluded from
 adoption evidence. Python producer capture and all implementation gates remain
 pending. Rust remains frozen at 23.0.0 / 0.21.x. See the
-[41.0.0 release allocation](release-41.0.0.md); Contract 41 is unreleased.
+[41.0.0 release allocation](release-41.0.0.md) for the original scope.
 
 B5 compaction source authority is deferred from 41.0.0. It would replace the
 preimage and validation of existing `context_compacted.source_digest` and
 `prefix_ids`/`tail_ids`; changing an existing field's digest input or validation
-requires a new major under this policy. The proposed replacement is specified for
-Contract 42 in [the B5 source authority proposal](contract-42-b5-source-authority.md).
-It is not a feature level, optional 41 shape or current producer requirement.
+requires a new major under this policy. [The B5 source authority proposal](contract-42-b5-source-authority.md)
+remains deferred beyond 42.0.0.
+
+## 42.0.0 structural tracing and retained compaction counting evidence
+
+Removing public trace metadata fields and changing tool span status from the
+logical result to the recorded operation lifecycle require a contract major.
+
+The same release adds `context_compacted.counting_evidence` at S1 record feature
+level 4. Lower-level record bytes and absent behavior retain their existing
+semantics. Level 4 has no inbox allocation. Source digests, recovery manifests
+and compaction acceptance keep their existing preimages and validation. Readers
+below level 4 reject the new shape before decoding. Execution of W3 work remains
+subject to its separate allocation. Only an explicitly selected trusted level-4
+bound may authorize a level-4 turn. Its authenticated `turn_started` retains the
+level-4 admission requirement even when no level-4 envelope was needed during the
+turn. See [the release notes](release-42.0.0.md).

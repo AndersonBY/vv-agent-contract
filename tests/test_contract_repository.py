@@ -654,11 +654,32 @@ class ContractRepositoryTests(unittest.TestCase):
         report = contractctl.validate_contract(ROOT)
         matrix = json.loads((ROOT / "support-matrix.json").read_text(encoding="utf-8"))
 
-        self.assertEqual(report["version"], "41.0.5")
+        self.assertEqual(report["version"], "42.0.0")
         self.assertEqual(report["domains"], 18)
-        self.assertEqual(report["fixture_files"], 78)
-        self.assertEqual(report["manifest_entries"], 77)
+        self.assertEqual(report["fixture_files"], 80)
+        self.assertEqual(report["manifest_entries"], 79)
+        self.assertEqual(report["counting_producer_modes"], 3)
         self.assertEqual(report["adoption_status"], matrix["status"])
+
+    def test_runtime_trace_metadata_is_structural(self) -> None:
+        traces = [
+            json.loads(line)
+            for line in (ROOT / "fixtures/runner_trace.jsonl").read_text().splitlines()
+        ]
+        projection = contractctl.load_json(ROOT / "fixtures/session_projection_s1.json")
+        traces.extend(row for session in projection["sessions"] for row in session["spans"])
+        self.assertTrue(any(row["method"] == "on_span_start" for row in traces))
+        self.assertTrue(any(row["method"] == "on_span_end" for row in traces))
+        for row in traces:
+            with self.subTest(span=row["span"]["span_id"], method=row["method"]):
+                metadata = row["span"]["metadata"]
+                if row["method"] == "on_span_start":
+                    self.assertEqual(metadata, {})
+                else:
+                    self.assertEqual(row["method"], "on_span_end")
+                    self.assertEqual(set(metadata), {"status"})
+                    if row["span"]["name"] == "tool":
+                        self.assertIn(metadata["status"], {"completed", "abandoned"})
 
     def test_json_duplicate_object_keys_are_rejected(self) -> None:
         duplicate = '{"revision_rules":{"admit_deferred_batch_deferred_only":true,"admit_deferred_batch_deferred_only":false}}'
@@ -2671,7 +2692,7 @@ class ContractRepositoryTests(unittest.TestCase):
             synced = contract_snapshot.sync_snapshot(args)
             checked = contract_snapshot.check_lock(implementation, "contract.lock.json")
 
-            self.assertEqual(synced["fixture_files"], 78)
+            self.assertEqual(synced["fixture_files"], 80)
             self.assertEqual(checked["contract_revision"], revision)
             contract_snapshot.compare_trees(
                 ROOT / "fixtures", implementation / "tests/fixtures/parity"

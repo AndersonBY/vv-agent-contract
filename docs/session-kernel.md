@@ -26,7 +26,7 @@ and array elements are not implicitly normalized, trimmed, sorted or deduplicate
 
 | Envelope | Required fields (no other fields) |
 | --- | --- |
-| Record | `schema_version:string const "S1"`, `feature_level:integer 1\|2\|3`, `record_id:T`, `kind:record enum`, `session_id:T`, `turn_id:T\|null`, `operation_id:T\|null`, `attempt:P\|null`, `payload` closed by kind |
+| Record | `schema_version:string const "S1"`, `feature_level:integer 1\|2\|3\|4`, `record_id:T`, `kind:record enum`, `session_id:T`, `turn_id:T\|null`, `operation_id:T\|null`, `attempt:P\|null`, `payload` closed by kind |
 | InboxItem | `schema_version:string const "S1"`, `feature_level:integer 1\|2\|3`, `actor:Principal`, `admission_proof:proof\|null`, `input_id:T`, `kind:inbox enum`, `target_turn_id:T\|null`, `generation:N\|null`, `available_ms:N`, optional `requirements:SessionRequirements`, `payload:J` selected by kind |
 
 The logical record has no top-level sequence, receiving time, record digest, chain
@@ -46,6 +46,9 @@ shape for any other kind rejects. A level-1 or level-2 worker/reader rejects a
 level-3 record before decoding its body. Existing level-1 and level-2 fixtures
 and producer bytes remain readable without inserting defaults into the logical
 value.
+Level 4 is allocated only for `context_compacted` with its required
+`counting_evidence` reference. The reference is absent at level 1 and forbidden
+on every other shape. No level-4 inbox kind is allocated.
 When a level-1 `user` or `follow_up` input activates in a level-2 session, its
 bytes remain level 1 and the session's trusted `bootstrap` supplies that input's
 pre-admission routing bound; the absent field MUST NOT be interpreted as a
@@ -80,7 +83,7 @@ require a turn except `input_applied` and `usage_observed`, which permit null.
 | `op_parked` | `phase:before_dispatch/after_dispatch`, `handle:Handle`, `poll_at_ms:N\|null`, `deadline_ms:N\|null`, optional `interaction_result:C`, optional `delegation:Delegation`, `yield_on_steer?:true`, `yieldable_children?:[T]` |
 | `op_completed` | `result:C`, `result_digest:H`, `usage:C`, optional `usage_counts:UsageCounts`, `shared_state:C\|null`, `evidence:C`, `execution_started:B`, `context:normal/correction/audit`, `request_digest:H`, `provider_binding:T\|null`, optional `policy_decision:PolicyDecision`, `yielded_by?:T` |
 | `op_unknown` | `reason:C`, `dispatch_evidence:C`, `observation:C`, `retry:retry/stop/manual`, `retry_at_ms:N\|null`, `duplicate_cost_risk:B`, `measurement_missing:B` |
-| `context_compacted` | `source_digest:H`, `prefix_ids:[T]`, `tail_ids:[T]`, `mode:micro/summary/emergency`, `summary_operation_id:T\|null`, `replacement:[C]`, `evidence_manifest:C`, `micro_usage?:{archived_count:N,reclaimed_tokens:N,artifact_failure_count:N}` |
+| `context_compacted` | `source_digest:H`, `prefix_ids:[T]`, `tail_ids:[T]`, `mode:micro/summary/emergency`, `summary_operation_id:T\|null`, `replacement:[C]`, `evidence_manifest:C`, `micro_usage?:{archived_count:N,reclaimed_tokens:N,artifact_failure_count:N}`; level 4 also requires `counting_evidence:C` |
 | `boundary_recorded` | `boundary_id:T`, `stage:boundary enum`, `source_operation_id:T\|null`, `source_digest:H\|null`, `data` closed by stage with C leaves |
 | `usage_observed` | `meter_id:T`, `observation:P`, `mode:cumulative/correction`, `usage:C`, `source:C` |
 | `turn_ended` | `status:completed/failed/cancelled/aborted`, `reason:C\|null`, `result:C\|null`, `adopted_results:[ResultId]`, `budget:C`, `unconfirmed_operations:[T]` |
@@ -266,7 +269,7 @@ This is a public diagnostic replacement, not a persistence boundary. Release 39
 recorded the replacement against the then-current record 1 / inbox 3 formats while
 leaving SQL layouts, canonical IDs/digests, stored bytes, RunEvent v6, App Server
 v5 and the public API inventory unchanged. Those format references are release
-history. Current Contract 41 uses the S1 formats above and rejects record 1 /
+history. The current contract uses the S1 formats above and rejects record 1 /
 inbox 3 without conversion or compatibility mode. See
 [39.0.0 release notes](release-39.0.0.md).
 
@@ -471,6 +474,27 @@ supports, but that grants no claim, epoch or provider call. W3 environment and
 command checks remain execution-side checks; they do not turn tenant content
 authorization, RLS or Principal checks into worker-capability checks.
 
+A level-4 reader implements the lower allocated wire formats, including level 3.
+An authorized level-4 thin reader may project the compaction after verifying
+its typed content. Execution support is separate. The P2 level-4 worker runs
+with a trusted configuration that excludes W3 producers and execution adapters.
+Before an explicit acquire or a runnable drive claim grants an epoch, use the
+authenticated record and inbox prefix under the session lock to reject W3 work.
+The P2 worker rejects a level-3 record or inbox envelope in the verified history
+or current inbox, including one embedded in `input_applied`. It also rejects a
+legacy level-3 requirement in the authenticated bootstrap, selected turn bound,
+owning `turn_started` or applicable model selection. Check these levels before
+reducing them to the cache maximum. Guard W3 input publication and record append
+in this configuration as well. An early SQL candidate filter may still match
+by maximum level, handler and capabilities. It cannot replace the locked check.
+
+The existing W3 allocation retains its level-3 execution rules, including
+refusal of a session that requires level 4. Execution by a level-4 worker in a
+mixed P2/W3 deployment remains outside this allocation. A lower-numbered
+legacy route can lack a structural W3 declaration before its first W3 record.
+Mixed execution needs
+an independently verifiable pre-admission declaration and its own acceptance.
+
 Such a reader still validates the S1 discriminator, its reader format level against
 the record/feature level, and the existing chain, input-proof, cursor or projection
 read dependencies before decoding or projecting. An unknown/future feature level
@@ -518,6 +542,8 @@ ordering below. Thus an unconsumed future item can raise the format floor withou
 being ready to route yet. A level-2 creation or input therefore keeps
 `sk_session.level` at least 2 when idle or after turn end, even if its nested
 requirements level is 1. A level-1-only session keeps the unchanged level-1 default.
+The level-4 allocation also retains the admitted level-4 turn contribution
+described in [retained counting evidence](#retained-compaction-counting-evidence).
 This is the same single cache column: there is no second format-floor column, DDL,
 decoder or persisted active/next state.
 
@@ -527,6 +553,7 @@ decoder or persisted active/next state.
 | Turn start | Compile normally once. Before committing `turn_started`, verify the actual requirements are a capability subset of the pre-admission bound, use the same non-null handler and do not lower the level. On success commit the exact actual requirements and `active_turn_id` in that transaction; on failure start no dispatch and record no fabricated terminal. |
 | Input publication, idle | Derive the next route from both existing queued inputs and currently ready pending `user`/`follow_up`/`model_selection` inputs using the complete `apply_input` then `start_turn` order below, then apply effective model-selection model tags. With no eligible input, use bootstrap or the existing level-1 default. |
 | Input publication, active | Keep the active handler and all initial turn requirements. Union model tags from valid applied and pending `model_selection` inputs for this turn. User/follow-up requirements stay pending and do not replace the active route. |
+| Level-4 compaction append | Include the appended envelope in the format floor and persist the resulting cache in the same guarded transaction. The active route still uses the owning turn's requirements. |
 | Turn end | Commit `turn_ended` and recompute the idle cache from the same combined queued-plus-ready-pending derivation, otherwise bootstrap or the level-1 default, in the same transaction. Preserve the monotonic format floor; level-2 history never falls back to cache level 1. |
 
 Idle routing simulation has two phases. First, process currently ready pending
@@ -629,8 +656,7 @@ session. A successful commit advances the in-call anchor to the verified new
 head so one drive can complete multiple cycles. Omitting the anchor preserves
 ordinary lease-fenced behavior. A head read from the same session database is not
 independent completeness evidence. This capability belongs to direct `drive`; it
-does not define a new wrapper API, and it is separate from Contract 42 B5 source
-authority.
+does not define a new wrapper API. B5 source authority remains a separate proposal.
 
 ## Operations, recovery and inputs
 
@@ -672,13 +698,103 @@ model operation ledger. See [tool summary requests](tool-metadata-and-telemetry.
 | Prompt-too-long | Retain definitive failed attempt; first forced summary uses configured tail, subsequent emergency retries shrink it. Preserve the three-retry recovery limit and end with CompactionExhaustedError without silent history loss.  |
 | Session Memory | Disabled unless explicitly enabled. Log tools-free extraction and structured state before file projection. The file is disposable and MUST be recoverable before next-turn compile/reload. Accepted compaction notification uses its record ID and consumer deduplication, not a raw summary receipt. |
 
-Contract 41 retains the current compaction source identity. `source_digest` is
+Contract 42.0.0 retains the compaction source identity used by Contract 41. `source_digest` is
 `D([source message JSON in projection order])`; it does not hash a copied head,
 a position-only reference or `prefix_ids`/`tail_ids`. The current captured
 message references remain generic strings and the fold validates their ordered
-source positions and message content. A domain-separated, session-scoped
-reference replacement is a Contract 42 major proposal, not an optional S1 change.
+source positions and message content. The domain-separated, session-scoped
+replacement remains a proposal for a future major release.
 
+### Retained compaction counting evidence
+
+Level 4 lets a reader validate a committed replacement without the original
+tokenizer asset. The kernel still derives and validates the same replacement,
+source, prefix, tail, budget and recovery manifest. The existing
+`evidence_manifest` remains the closed `{artifacts,cursors}` recovery content and
+retains its equality check against that replacement.
+
+Only a trusted worker may publish `counting_evidence`. Its turn has a frozen
+`turn_started.tokenizer_binding` with `counting_method="tokenizer"`. Level 4
+must come from the selected new-turn input's authenticated, trusted
+pre-admission bound. Use the selected input's typed requirements when present
+and the authenticated creation bootstrap otherwise. The bootstrap is persistent
+and an explicit per-turn declaration takes precedence for that input. The
+selected bound and frozen actual requirements MUST both declare level 4 and
+the matching tokenizer capability. A worker advertising level 4, a store write
+ceiling of 4, a level-4 cache, another queued input or model-selection
+requirements cannot authorize a turn whose selected bound is lower. A turn
+claiming level 4 without this proof rejects before publishing `turn_started`
+or dispatch. Raw fold MUST verify the same structural relation from the
+authenticated selection and its referenced admitted input or bootstrap, and
+MUST require an authorized active turn before accepting a level-4
+`context_compacted`. The proof uses the existing input application and stable
+turn selection order and reads no C bodies. Every accepted compaction in such a
+bound turn MUST carry
+the evidence. A bound turn admitted below level 4 continues to use level 1.
+Turns without a tokenizer binding of this method continue to use level 1.
+This rule covers summary, emergency and microcompaction regardless of trigger,
+including a host-requested replacement.
+Summary output and tool result metadata supply neither counts nor evidence.
+A child-admission summary that leaves the parent context untouched produces no
+`context_compacted` record.
+
+The encrypted content is the closed
+`{tokenizer_binding_digest:H,observations:[{input_digest:H,tokens:N}]}`.
+`tokenizer_binding_digest` is `D` of the complete binding from the owning
+`turn_started`. Each `input_digest` is
+`D({domain:"vv-agent/S1/compaction-count-input",framing_version:1,messages})`.
+`messages` is the ordered array of complete normalized logical Message JSON
+values at the exact reducer count request (Python `Message.to_dict()`). Include
+`metadata`, `artifact_ref` and `image_url` whenever that logical value carries
+them. A request for one Message uses a one-element array. Hash this array
+before the binding's normalization projects messages for the counter. That
+projection may omit metadata and artifact references or represent an image
+differently. Equal projected counter inputs do not collapse distinct logical
+request digests. The version-1 request has fixed counting options. Its
+projection and counting behavior are frozen by the binding's normalization,
+model identity, implementation and asset. An adapter must not override any of
+these using current model selection, endpoint metadata or host defaults.
+Store one observation per distinct requested digest, sorted strictly by
+ascending lowercase digest. Duplicate requests reuse one observation.
+
+Before admitting the replacement, the active worker MUST run the existing
+logical compaction checks with the original bound counter. The worker records
+exactly the counts requested by those checks and admits the evidence content,
+its owner/slot link and the level-4 record in one fenced append. A supplied
+receipt cannot substitute for fresh verification on the new-write path.
+Idempotent append replay returns the original receipt and writes nothing.
+
+On readback, authenticate the ledger prefix and resolve `context_compacted.record_id`
+to its committed record sequence in that prefix. Verify the existing
+`(tenant_id, session_id, record:<committed seq>, counting_evidence, ContentRef)`
+owner link using the reference from the authenticated record, then verify
+content integrity, closed body and binding digest before using observations.
+The same committed sequence supplies the owner during the fenced append.
+Logical replay reconstructs each count request
+and uses only its matching observation. All distinct observations must be used
+by the existing checks. A missing, extra, misordered, duplicate or conflicting
+observation, wrong binding or unavailable or unauthentic content fails closed.
+Neither a default estimate nor a fallback tokenizer can repair the evidence.
+In signed mode the existing authenticated writer and ledger are the authority for
+the original measurement. Explicit unsigned local mode retains the existing
+weaker trust assumptions.
+
+Counting evidence is private to replay. Its plaintext and digests stay in
+encrypted content and are excluded from Messages, model inputs, operation
+metadata, memory events, and public projections. Its presence does not affect
+record identity derivation for `context_compacted`.
+An absent reference retains the level-1 wire and the original logical validation
+path, including its original tokenizer requirement where a binding exists.
+Active bound turns still require their own tokenizer for new work. After a turn
+ends, the idle route derives its capabilities from the next selected input or
+the bootstrap. A level-4 compaction raises the envelope format floor. The
+committed `turn_started.requirements.level=4` also retains a level-4 store
+admission requirement even if the turn performed no compaction. In that case
+the envelope floor and the next valid follow-up route may both be 2, while
+`sk_session.level` remains 4 for worker and store reader admission. A lower
+follow-up keeps its own requirements and does not acquire authority to publish
+level-4 evidence. That retained level comes from authenticated history and
+uses the same cache column.
 
 
 Child delivery and projections are defined in [session consumers](session-consumers.md);
@@ -1240,7 +1356,7 @@ suffix across compaction, hooks and replay. See [the normative rule](unseen-inpu
 ## Yieldable waits
 
 Contract 38.0.0 introduced the optional `yield_on_steer`, `yieldable_children`
-park fields and `yielded_by` completion evidence. Current Contract 41 applies them
+park fields and `yielded_by` completion evidence. The current contract applies them
 to S1/W4. The complete normative rule, including atomicity, ordering, callbacks and
 late work, is [yieldable waits](yieldable-waits.md).
 

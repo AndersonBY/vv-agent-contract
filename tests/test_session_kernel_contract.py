@@ -60,6 +60,130 @@ class SessionKernelContractTests(unittest.TestCase):
         self.assertEqual(report["w3_invalid_cases"], 13)
         self.assertEqual(report["w3_recovery_cases"], 5)
 
+    def test_compaction_counting_envelope_preserves_legacy_bytes(self) -> None:
+        fixture = contractctl.load_json(ROOT / "fixtures/session_compaction_counting.json")
+        legacy = contractctl.load_json(ROOT / "fixtures" / fixture["absent"]["wire_capture"])
+        self.assertEqual(fixture["absent"]["binding_verification"], "original_bound_counter")
+        for mode, scenario in fixture["modes"].items():
+            with self.subTest(mode=mode):
+                vector = next(v for v in legacy["vectors"] if v["wire"]["payload"]["mode"] == mode)
+                raw = base64.b64decode(vector["bytes_base64"], validate=True)
+                original = contractctl.strict_json_loads(raw.decode())
+                self.assertEqual(original, vector["wire"])
+                self.assertEqual(original["feature_level"], fixture["absent"]["feature_level"])
+                self.assertNotIn("counting_evidence", original["payload"])
+                self.codec.validate(original)
+
+                wire = copy.deepcopy(original)
+                wire["feature_level"] = 4
+                ref = copy.deepcopy(original["payload"]["evidence_manifest"])
+                ref["content_id"] = "synthetic-counting-evidence"
+                wire["payload"]["counting_evidence"] = ref
+                self.codec.validate(wire)
+                self.assertEqual(session.record_id(wire), original["record_id"])
+
+                for bad in (
+                    original | {"feature_level": 4},
+                    wire | {"feature_level": 3},
+                    wire | {"feature_level": 1},
+                    wire | {"payload": wire["payload"] | {"counting_evidence": None}},
+                    wire | {"payload": wire["payload"] | {"counting_evidence": scenario["body"]}},
+                    self.record("turn_started") | {"feature_level": 4},
+                ):
+                    with self.assertRaises(session.ValidationError):
+                        self.codec.validate(bad)
+
+    def test_compaction_counting_rejects_malformed_measurements(self) -> None:
+        fixture = contractctl.load_json(ROOT / "fixtures/session_compaction_counting.json")
+        for mode, scenario in fixture["modes"].items():
+            body = scenario["body"]
+            old = body["observations"]
+            expected = {request["input_digest"] for request in scenario["count_requests"]}
+            binding = body["tokenizer_binding_digest"]
+            for name, corrupted in (
+                ("unknown member", body | {"fallback_estimate": True}),
+                ("wrong binding", body | {"tokenizer_binding_digest": "0" * 64}),
+                ("missing input", body | {"observations": old[:-1]}),
+                ("unexpected input", body | {"observations": [{"input_digest": "0" * 64, "tokens": 1}, *old]}),
+                ("misordered", body | {"observations": list(reversed(old))}),
+                ("duplicate", body | {"observations": [old[0], *old]}),
+                ("conflicting count", body | {"observations": [old[0] | {"tokens": 0}, *old]}),
+            ):
+                with self.subTest(mode=mode, invalid=name), self.assertRaises(session.ValidationError):
+                    session.validate_counting_evidence(corrupted, self.codec.record_schema, binding, expected)
+            for bad_count in (-1, 1.0, True, 9007199254740992):
+                with self.subTest(mode=mode, invalid=bad_count), self.assertRaises(session.ValidationError):
+                    corrupted = body | {"observations": [old[0] | {"tokens": bad_count}, *old[1:]]}
+                    session.validate_counting_evidence(corrupted, self.codec.record_schema, binding, expected)
+
+        fixture["modes"]["summary"]["body"]["observations"][0]["tokens"] += 1
+        with self.assertRaisesRegex(session.ValidationError, "counting evidence measurements"):
+            session.validate_compaction_counting(ROOT, self.codec.record_schema, fixture)
+
+    def test_compaction_counting_producer_checks_owner_and_signature(self) -> None:
+        capture = contractctl.load_json(ROOT / "fixtures/session_compaction_counting_producer.json")
+        self.assertEqual(session.validate_compaction_counting_producer(ROOT, capture), 3)
+        for field, member, replacement, message in (
+            ("owner", "slot", "evidence_manifest", "receipt owner or scope"),
+            ("checkpoint", "signature", base64.b64encode(bytes(64)).decode(), "checkpoint: signature"),
+        ):
+            with self.subTest(field=field):
+                altered = copy.deepcopy(capture)
+                altered["modes"]["summary"][field][member] = replacement
+                with self.assertRaisesRegex(session.ValidationError, message):
+                    session.validate_compaction_counting_producer(ROOT, altered)
+
+    def test_compaction_counting_routing_vectors(self) -> None:
+        fixture = contractctl.load_json(ROOT / "fixtures/session_compaction_counting.json")
+        for case in fixture["routing_cases"]:
+            with self.subTest(case=case["name"]):
+                envelopes = case["stored_levels"] + case.get("inbox_feature_levels", [])
+                retained_turn_levels = case.get("recorded_turn_levels", [])
+                floor = max(envelopes)
+                self.assertEqual(floor, case["envelope_floor"])
+                route = case.get("selected_input_level", case["route_level"])
+                self.assertEqual(route, case["route_level"])
+                level = max(floor, route, *retained_turn_levels)
+                w3_evidence = 3 in (*envelopes, case.get("verified_legacy_route_level"))
+                self.assertEqual(level, case["effective_level"])
+                self.assertEqual(level <= case["reader_max"], case["read"])
+                self.assertEqual(
+                    case.get("cached_level", level) == level
+                    and level <= case["worker_max"]
+                    and (not case["active_tokenizer"] or case["worker_has_current_tokenizer"])
+                    and not w3_evidence,
+                    case["claim"],
+                )
+
+    def test_compaction_counting_needs_selected_bound_authority(self) -> None:
+        fixture = contractctl.load_json(ROOT / "fixtures/session_compaction_counting.json")
+        for case in fixture["turn_admission_cases"]:
+            with self.subTest(case=case["name"]):
+                bound = case["selected_input_level"]
+                if bound is None:
+                    bound = case["bootstrap_level"]
+                actual = case["actual_level"]
+                authorized_level_four = (
+                    bound == actual == 4
+                    and case["bound_has_tokenizer"]
+                    and case["actual_has_tokenizer"]
+                )
+                admitted = (
+                    bound <= actual <= min(case["worker_max"], case["write_ceiling"])
+                    and (actual < 4 or authorized_level_four)
+                )
+                self.assertEqual(admitted, case["admit"])
+                self.assertEqual(admitted and authorized_level_four, case["level_four_compaction"])
+
+    def test_compaction_count_digest_uses_logical_messages(self) -> None:
+        fixture = contractctl.load_json(ROOT / "fixtures/session_compaction_counting.json")
+        vectors = {case["name"]: case for case in fixture["digest_preimage_cases"]}
+        tools = [vectors[name] for name in ("tool", "tool_with_metadata", "tool_with_artifact")]
+        self.assertEqual(len({case["projected_digest"] for case in tools}), 1)
+        self.assertEqual(len({case["logical_digest"] for case in tools}), len(tools))
+        image = vectors["image_before_projection"]
+        self.assertNotEqual(image["logical_digest"], image["projected_digest"])
+
     def test_s1_capture_checks_fixture_owners(self) -> None:
         fixtures = ROOT / "fixtures"
         documents = {

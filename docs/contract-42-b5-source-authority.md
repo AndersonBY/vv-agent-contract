@@ -1,7 +1,7 @@
-# Contract 42 B5 compaction source authority proposal
+# B5 compaction source authority proposal
 
-Status: proposed for the next major contract. This document is not a Contract 41
-shape, implementation claim or producer-capture claim.
+Status: deferred beyond Contract 42.0.0. The target major and producer capture
+are pending.
 
 ## Decision
 
@@ -18,7 +18,7 @@ current references are `<decimal-position>/<D(message)>`; they already reject a
 same-length content change. Replacing them with `s1-message/{index}` or hashing
 only ordered positions would weaken the boundary and is rejected.
 
-## Contract 42 authority
+## Proposed authority
 
 Let `S` be the exact session ID in the containing S1 record, `M[i]` be normalized
 model-visible source Message JSON at zero-based position `i`, and `D(x)` be the
@@ -63,7 +63,7 @@ not an authenticity token. Record authentication remains the existing
 ContentRef, signed proof and storage-chain responsibility.
 
 `prefix_ids` and `tail_ids` remain arrays in the existing `context_compacted`
-fields. Contract 42 changes their item schema to:
+fields. The proposal changes their item schema to:
 
 ```json
 {
@@ -148,12 +148,12 @@ Required negative vectors:
 | source_only_digest | Hash only the prefix, position list or old message-index list | Reject because it differs from the full domain-separated source authority |
 
 These vectors MUST be regenerated from the real Python producer and copied into
-the central canonical fixture in the Contract 42 release. The values above are a
+the central canonical fixture in the release that adopts B5. The values above are a
 serialization design vector, not producer evidence or adoption proof.
 
-## Contract 42 fixture allocation
+## Proposed fixture allocation
 
-The approved release adds `fixtures/compaction_source_authority.json` with a
+The proposal adds `fixtures/compaction_source_authority.json` with a
 closed top-level shape:
 
 ```text
@@ -182,12 +182,11 @@ contract lock and support matrix change in the normal release sequence.
 
 ## Compatibility and adoption
 
-Contract 42 is a major boundary. It has no absent/default mode, feature level,
-dual decoder, alias, in-place rewrite or compatibility shim. A 41 reader and a
-42 reader each pin their release and reject a source identity produced by the
-other algorithm. Hosts must avoid mixed-version claims and drains for one session
-and follow the release handoff for active sessions. S1 columns do not need to
-change solely for B5.
+Adopting B5 requires a major contract boundary. It has no absent/default mode,
+feature level, dual decoder, alias, in-place rewrite or compatibility shim.
+Readers pin their release and require its source identity algorithm. Hosts must
+avoid mixed-version claims and drains for one session and follow the release
+handoff for active sessions. S1 columns do not need to change solely for B5.
 
 Python must replace its position-only experiment with the exact algorithms above,
 update every producer and every reducer validation path, and emit a real fixture
@@ -203,7 +202,7 @@ a separate public API change and is not approved by this proposal.
 
 ## Python handoff
 
-Required producer changes after Contract 42 approval:
+Required producer changes after B5 approval:
 
 - In `src/vv_agent/session/context.py`, replace the position-only experiment with
   session-aware Message reference construction from exact normalized Message JSON.
@@ -220,4 +219,4 @@ Required producer changes after Contract 42 approval:
 
 Python MUST NOT retain `s1-message/{index}` as authority, accept old and new
 identities in one reader, rewrite persisted history, or update its lock/snapshot
-until Contract 42 is published and its artifact and manifest are immutable.
+until the release that adopts B5 has an immutable published artifact and manifest.

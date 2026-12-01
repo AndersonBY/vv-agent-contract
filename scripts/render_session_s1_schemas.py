@@ -980,6 +980,30 @@ def record_schema() -> dict[str, Any]:
             "payload": {"type": "object"},
         }
     )
+    defs["RecordEnvelopeLevel4"] = obj(
+        {
+            **defs["RecordEnvelope"]["properties"],
+            "feature_level": {"const": 4, "type": "integer"},
+        }
+    )
+    compaction = defs["ContextCompactedPayload"]
+    defs["ContextCompactedPayloadLevel4"] = obj(
+        {**compaction["properties"], "counting_evidence": ref("ContentRef")},
+        required=(*compaction["required"], "counting_evidence"),
+    )
+    defs["CompactionCountingEvidence"] = obj(
+        {
+            "tokenizer_binding_digest": HASH,
+            "observations": array(
+                obj(
+                    {
+                        "input_digest": HASH,
+                        "tokens": {**NONNEGATIVE, "maximum": 9007199254740991},
+                    }
+                )
+            ),
+        }
+    )
     defs["InboxItem"] = inbox_schema_item(defs)
     defs["Handle"] = handle()
     branches = []
@@ -1031,6 +1055,20 @@ def record_schema() -> dict[str, Any]:
                 ]
             }
         )
+    branches.append(
+        {
+            "allOf": [
+                ref("RecordEnvelopeLevel4"),
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": "context_compacted"},
+                        "payload": ref("ContextCompactedPayloadLevel4"),
+                    },
+                },
+            ]
+        }
+    )
     return {"$schema": DRAFT, "oneOf": branches, "$defs": defs}
 
 

@@ -277,13 +277,110 @@ function verifyExecutionWorkerW3() {
   if (typeof running.result.outcome.yield_on_steer !== "boolean") fail("W3 Accepted outcome missing yield_on_steer");
 }
 
+function countInputPreimage(messages) {
+  return { domain: "vv-agent/S1/compaction-count-input", framing_version: 1, messages };
+}
+
+function verifyCompactionCounting() {
+  const fixture = readFixture("session_compaction_counting.json");
+  const digest = value => sha256(Buffer.from(canonicalize(value), "utf8"));
+  const inputDigest = messages => digest(countInputPreimage(messages));
+  const bindingDigest = digest(fixture.tokenizer_binding);
+  for (const [mode, { count_requests, body }] of Object.entries(fixture.modes)) {
+    if (body.tokenizer_binding_digest !== bindingDigest) fail(`compaction counting/${mode}: binding digest`);
+    for (const { messages, input_digest } of count_requests) {
+      if (input_digest !== inputDigest(messages)) fail(`compaction counting/${mode}: input digest`);
+    }
+  }
+  for (const vector of fixture.digest_preimage_cases) {
+    if (vector.logical_digest !== inputDigest(vector.logical) ||
+        vector.projected_digest !== inputDigest(vector.projected)) {
+      fail(`compaction counting/${vector.name}: logical or projected input digest`);
+    }
+  }
+}
+
+function verifyCompactionCountingProducer(capture) {
+  const keyId = "vv-agent-a17-capture-fixture-ed25519-v1";
+  const publicKey = "TXinInq+fAvZvAI2Mc0jtcJsCNTjeQ2GAJ39k7VgC8E=";
+  if (capture.signer.key_id !== keyId || capture.signer.public_key !== publicKey) fail("counting producer signer");
+  const key = crypto.createPublicKey({
+    key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(publicKey, "base64").toString("base64url") },
+    format: "jwk",
+  });
+  const jcs = value => Buffer.from(canonicalize(value), "utf8");
+  function verifySignature(label, signed, scope) {
+    const { signature, ...fields } = signed;
+    const bytes = Buffer.from(signature, "base64");
+    if (fields.key_id !== keyId || bytes.toString("base64") !== signature ||
+        !crypto.verify(null, jcs({ ...fields, ...scope }), key, bytes)) {
+      fail(`${label}: signature`);
+    }
+  }
+  function lengthPrefixed(text) {
+    const raw = Buffer.from(text, "utf8");
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(raw.length);
+    return Buffer.concat([length, raw]);
+  }
+  const modes = ["summary", "emergency", "micro"];
+  for (const [modeIndex, mode] of modes.entries()) {
+    const label = `counting producer/${mode}`;
+    const item = capture.modes[mode];
+    const { tenant_id, session_id, ref } = item.owner;
+    const scope = { tenant_id, session_id };
+    verifyFact(item.binding_jcs, `${label}/binding`, item.tokenizer_binding);
+    verifyFact(item.body_jcs, `${label}/body`, item.body);
+    for (const request of item.count_requests) {
+      verifyFact(request.jcs, `${label}/request`, countInputPreimage(request.messages));
+    }
+    // The deterministic key comes from the public S1 fixture stream at the mode's offset.
+    const keyOffset = modeIndex * 1024;
+    const fixtureBytes = index => crypto.createHash("sha256")
+      .update(`vv-agent-s1-fixture-content:${keyOffset + index}`).digest();
+    const body = decode(item.body_jcs, `${label}/body`);
+    const macFrame = jcs({
+      domain: "vv-agent/S1/content-mac", framing_version: 1, purpose: "content-ref", ...scope,
+    });
+    const mac = crypto.createHmac("sha256", fixtureBytes(3)).update(macFrame)
+      .update(Buffer.from([0])).update(body).digest("hex");
+    if (ref.mac !== mac || ref.size !== body.length || ref.key_id !== `key_${fixtureBytes(1).toString("base64url")}`) {
+      fail(`${label}: owner evidence MAC, size or key`);
+    }
+    let chain = sha256(Buffer.concat([
+      Buffer.from("vv-agent/S1"), lengthPrefixed(tenant_id), lengthPrefixed(session_id),
+    ]));
+    const wires = item.ledger_prefix.map((row, index) => {
+      const wire = JSON.parse(decode(row, `${label}/record`).toString("utf8"));
+      verifyFact(row, `${label}/record`, wire);
+      if (row.seq !== index + 1 || wire.session_id !== session_id) fail(`${label}: ledger sequence or scope`);
+      const seq = Buffer.alloc(8);
+      seq.writeBigUInt64BE(BigInt(row.seq));
+      chain = sha256(Buffer.concat([Buffer.from(chain, "hex"), seq, Buffer.from(row.sha256, "hex")]));
+      return wire;
+    });
+    if (item.checkpoint.seq !== wires.length || item.checkpoint.chain_digest !== chain) fail(`${label}: checkpoint chain`);
+    verifySignature(`${label}/checkpoint`, item.checkpoint, { domain: "vv-agent/S1/checkpoint", ...scope });
+    const applications = wires.slice(0, item.turn_started_seq - 1).filter(wire =>
+      wire.kind === "input_applied" && wire.payload.input.input_id === "initial");
+    if (applications.length !== 1) fail(`${label}: initial admission`);
+    const { input, input_proof } = applications[0].payload;
+    verifySignature(`${label}/admission`, input_proof, {
+      domain: "vv-agent/S1/input", ...scope, input_id: input.input_id,
+      body_digest: sha256(jcs({ ...input, admission_proof: null })),
+    });
+  }
+}
+
 if (process.argv.includes("--write")) fail("Producer fixtures are immutable here; regenerate them at source");
-if (process.argv.includes("--canonicalize")) {
+const verifyCountingProducer = process.argv.includes("--verify-counting-producer");
+if (process.argv.includes("--canonicalize") || verifyCountingProducer) {
   let source = "";
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) source += chunk;
   const values = JSON.parse(source);
-  process.stdout.write(JSON.stringify(values.map(value => Buffer.from(canonicalize(value), "utf8").toString("base64"))));
+  if (verifyCountingProducer) verifyCompactionCountingProducer(values);
+  else process.stdout.write(JSON.stringify(values.map(value => Buffer.from(canonicalize(value), "utf8").toString("base64"))));
 } else {
   const codec = readFixture("session_codec_vectors.json");
   for (const [index, vector] of codec.vectors.entries()) verifyFact(vector, `codec/${index}`, vector.wire);
@@ -323,5 +420,7 @@ if (process.argv.includes("--canonicalize")) {
   verifyPrompts();
   verifyToolResults();
   verifyExecutionWorkerW3();
-  process.stdout.write(`JCS verified: ${codec.vectors.length} session vectors, W3 identity and command bytes, record diagnostic bytes, invalid byte hashes, nested digests, action identities, projections and prompts\n`);
+  verifyCompactionCounting();
+  verifyCompactionCountingProducer(readFixture("session_compaction_counting_producer.json"));
+  process.stdout.write(`JCS verified: ${codec.vectors.length} session vectors, W3 identity and command bytes, compaction count digests and producer signatures, record diagnostic bytes, invalid byte hashes, nested digests, action identities, projections and prompts\n`);
 }

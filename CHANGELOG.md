@@ -1,5 +1,16 @@
 # Changelog
 
+## 42.0.0
+
+Runtime spans project verified structural S1 records. Start metadata is empty
+and end metadata has only operation or turn status. Consumers of the removed
+metadata and logical tool result status must update.
+
+S1 feature level 4 adds an encrypted compaction counting receipt for cold
+replay. Earlier S1 records retain their existing replay and counting semantics.
+The storage major, inbox, run-event and App Server versions stay the same.
+See [release notes](docs/release-42.0.0.md).
+
 ## 41.0.5 — 2026-11-25 — complete App Server A2 evidence refresh
 
 Patch evidence correction. Refresh the canonical App Server A2 fork fixture to

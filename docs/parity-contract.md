@@ -98,7 +98,7 @@ execution. Creation seed is the sole bootstrap history/state mechanism.
 RunEvent v6, model-call v2, task-token-usage v3 and TokenUsage v1 are current strict
 wires. Events/results/transcripts are consistent-prefix projections. Events are
 at least once with stable identity; deltas are volatile and trace is ACK-first,
-at most once. [Session consumers](session-consumers.md) and
+at most once and uses only structural records. [Session consumers](session-consumers.md) and
 [typed events](stream-events.md) own these boundaries. App Server protocol v5, detailed thread
 status, cross-connection approval and retained deadline, safe interaction projection and closed
 execution rejection are defined in [App Server](session-kernel.md#app-server).

@@ -1665,9 +1665,172 @@ def validate_logical_compaction_vectors(
     )
 
 
+def validate_counting_evidence(
+    body: Any,
+    record_schema: dict[str, Any],
+    binding_digest: str,
+    expected_digests: set[str],
+) -> None:
+    json_value(body)
+    validate_schema(body, record_schema["$defs"]["CompactionCountingEvidence"])
+    require(body["tokenizer_binding_digest"] == binding_digest, "counting evidence binding")
+    digests = [row["input_digest"] for row in body["observations"]]
+    require(digests == sorted(set(digests)), "counting evidence observation order or duplicate")
+    require(bool(digests) and set(digests) == expected_digests, "counting evidence input coverage")
+
+
+def validate_compaction_counting(
+    root: Path, record_schema: dict[str, Any], document: dict[str, Any]
+) -> None:
+    require(document["status"] == "contract-allocation-only", "counting evidence status")
+    require(
+        document["provenance"]["producer_capture"] is False
+        and document["provenance"]["adoption_evidence"] is False,
+        "counting evidence provenance",
+    )
+    binding = document["tokenizer_binding"]
+    validate_schema(binding, record_schema["$defs"]["TokenizerBinding"])
+    require(binding["counting_method"] == "tokenizer", "counting evidence method")
+    modes = document["modes"]
+    require(set(modes) == {"summary", "emergency", "micro"}, "counting evidence modes")
+    requests = [row for mode in modes.values() for row in mode["count_requests"]]
+    def preimage(messages: Any) -> dict[str, Any]:
+        return {
+            "domain": "vv-agent/S1/compaction-count-input",
+            "framing_version": 1,
+            "messages": messages,
+        }
+
+    distinctions = document["digest_preimage_cases"]
+    distinct_messages = [case[view] for case in distinctions for view in ("logical", "projected")]
+    encoded_binding, *encoded = jcs_batch(
+        root, [binding, *(preimage(row["messages"]) for row in requests), *map(preimage, distinct_messages)]
+    )
+    binding_digest = hashlib.sha256(encoded_binding).hexdigest()
+    for row, raw in zip(requests, encoded[: len(requests)], strict=True):
+        require(row["input_digest"] == hashlib.sha256(raw).hexdigest(), "count request digest")
+    expected_distinctions = [
+        case[f"{view}_digest"] for case in distinctions for view in ("logical", "projected")
+    ]
+    require(
+        [hashlib.sha256(raw).hexdigest() for raw in encoded[len(requests) :]] == expected_distinctions,
+        "logical and projected count request digests",
+    )
+    for mode in modes.values():
+        totals = {}
+        for row in mode["count_requests"]:
+            digest, tokens = row["input_digest"], row["tokens"]
+            require(
+                type(tokens) is int and totals.setdefault(digest, tokens) == tokens,
+                "conflicting fixture measurements",
+            )
+        body = mode["body"]
+        validate_counting_evidence(body, record_schema, binding_digest, set(totals))
+        require(
+            {row["input_digest"]: row["tokens"] for row in body["observations"]} == totals,
+            "counting evidence measurements",
+        )
+
+
+def validate_compaction_counting_producer(root: Path, capture: dict[str, Any]) -> int:
+    provenance = capture["provenance"]
+    require(
+        capture["schema_version"] == "vv-agent.session-compaction-counting-producer-capture.v1"
+        and capture["contract_version"] == "41.1.0"
+        and capture["status"] == "producer-captured"
+        and provenance["producer_capture"] is True
+        and provenance["source_worktree_dirty"] is False
+        and provenance["adoption_evidence"] is False
+        and provenance["producer_repository"] == "https://github.com/AndersonBY/vv-agent"
+        and provenance["store"] == "SQLite file"
+        and all(
+            re.fullmatch(r"[0-9a-f]{40}", provenance[name])
+            for name in ("source_revision", "source_tree", "generator_revision", "contract_revision")
+        ),
+        "counting producer provenance",
+    )
+    modes = capture["modes"]
+    require(set(modes) == {"summary", "emergency", "micro"}, "counting producer modes")
+    for mode, case in modes.items():
+        wires = [strict_json_loads(decode(row).decode("utf-8")) for row in case["ledger_prefix"]]
+        codec = Codec(root, wires)
+        for wire in wires:
+            codec.validate(wire)
+        owner = case["owner"]
+        receipt = wires[-1]
+        require(
+            owner["tenant_id"] == "default"
+            and owner["session_id"] == f"fixture/a17/{mode}"
+            and owner["record_seq"] == len(wires)
+            and owner["owner"] == f"record:{len(wires)}"
+            and owner["slot"] == "counting_evidence"
+            and owner["record_id"] == receipt["record_id"]
+            and receipt["kind"] == "context_compacted"
+            and receipt["feature_level"] == 4
+            and receipt["payload"]["mode"] == mode
+            and receipt["payload"]["counting_evidence"] == owner["ref"],
+            f"counting producer/{mode}: receipt owner or scope",
+        )
+        start_seq = case["turn_started_seq"]
+        require(0 < start_seq < len(wires), f"counting producer/{mode}: turn start order")
+        start = wires[start_seq - 1]
+        binding = case["binding_jcs"]["sha256"]
+        require(
+            start["kind"] == "turn_started"
+            and start["turn_id"] == receipt["turn_id"]
+            and start["payload"]["input_ids"] == ["initial"]
+            and start["payload"]["requirements"]["level"] == 4
+            and start["payload"]["tokenizer_binding"] == case["tokenizer_binding"],
+            f"counting producer/{mode}: owning turn or binding",
+        )
+        admissions = [
+            wire["payload"]["input"]
+            for wire in wires[:start_seq - 1]
+            if wire["kind"] == "input_applied" and wire["payload"]["input"]["input_id"] == "initial"
+        ]
+        require(
+            len(admissions) == 1
+            and admissions[0]["requirements"]["level"] == 4
+            and f"tokenizer:{binding}" in admissions[0]["requirements"]["capabilities"],
+            f"counting producer/{mode}: selected level-4 bound",
+        )
+        requests = case["count_requests"]
+        counts = {row["input_digest"]: row["tokens"] for row in requests}
+        require(
+            len(counts) == len(requests)
+            and all(
+                row["input_digest"] == row["jcs"]["sha256"] and type(row["tokens"]) is int
+                for row in requests
+            )
+            and list(dict.fromkeys(case["request_order"])) == list(counts),
+            f"counting producer/{mode}: measured request identity or order",
+        )
+        body = case["body"]
+        validate_counting_evidence(body, codec.record_schema, binding, set(counts))
+        require(
+            {row["input_digest"]: row["tokens"] for row in body["observations"]} == counts,
+            f"counting producer/{mode}: measured count mismatch",
+        )
+        require(
+            re.fullmatch(r"[0-9a-f]{64}", case["ciphertext_sha256"]) is not None,
+            f"counting producer/{mode}: ciphertext digest",
+        )
+    result = subprocess.run(
+        ["node", str(root / "scripts/verify_jcs.mjs"), "--verify-counting-producer"],
+        input=json.dumps(capture, ensure_ascii=True, allow_nan=False),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    require(result.returncode == 0, f"counting producer verification failed: {result.stderr[:1000]}")
+    return len(modes)
+
+
 def validate_session_fixtures(root: Path) -> dict[str, int]:
     fixtures = root / "fixtures"
     documents = {p.name: load_json(p) for p in fixtures.glob("*.json")}
+    # This scoped capture has its own signed prefix and evidence body, outside the shared content catalog.
+    counting_capture = documents.pop("session_compaction_counting_producer.json")
     streams = {
         p.name: [strict_json_loads(line) for line in p.read_text().splitlines()]
         for p in fixtures.glob("*.jsonl")
@@ -1703,6 +1866,10 @@ def validate_session_fixtures(root: Path) -> dict[str, int]:
         "keys": catalog["keys"] + capture["keys"],
     }
     validate_logical_compaction_vectors(documents["session_invalid.json"], catalog)
+    validate_compaction_counting(
+        root, codec.record_schema, documents["session_compaction_counting.json"]
+    )
+    counts["counting_producer_modes"] = validate_compaction_counting_producer(root, counting_capture)
     require(bool(documents[S1_PROJECTION_CAPTURE]["sessions"]), "empty S1 projection capture")
     storage_cases = validate_storage_fixtures(root, codec, documents)
     lifecycle_cases = validate_lifecycle_fixtures(root, codec, documents, catalog)

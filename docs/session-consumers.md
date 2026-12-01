@@ -105,6 +105,18 @@ be rejected. Detached span data never grants execution authority.
 | Live streaming | Assistant/reasoning/tool deltas are volatile, optional and ordered within delivery. Sink loss MUST NOT affect definitive receipt content or recovery. |
 | Tracing | Separate traces cursor MUST commit ACK before nontransactional processors. At most once; ACK-to-dispatch crash or processor failure may lose telemetry. Reject ambient transactions that could roll back an already delivered span. Stable spans and detached data do not grant state authority. |
 
+Runtime span projection uses only the verified S1 structural records and SQL
+envelope times. It MUST NOT hydrate protected content or project product events
+to serve a trace-only sink. Processor callbacks receive independent copies of the
+same span fields as the JSONL trace sink. Span kind, stable span/parent/turn
+identifiers and times come from the structural prefix. A span start has empty
+`metadata`. A span end has only `metadata.status`. Run and agent spans use the
+committed `turn_ended.status`. A started tool span uses `completed` after
+`op_completed`, or `abandoned` if still open when the turn ends. Tool `completed`
+records operation closure and carries no claim about the logical tool result.
+Hosts keep caller-supplied structural identifiers free of user content. Business
+result and authorized body export retain their own access boundaries.
+
 Fixtures: `session_projection_s1.json`, `session_semantics.json`,
 `configured_sub_agent.json`, `configured_sub_agent_events.jsonl`,
 `public_configured_sub_agent.json`, `manager_tool_envelope.json`,
