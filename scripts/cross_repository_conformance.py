@@ -39,7 +39,7 @@ TIMED_PYTEST = [
 ]
 HISTORICAL_READER_VERSION = "0.36.0"
 PYTEST_SHARDS = 4
-SHARD_TERMINATION_GRACE_SECONDS = 2.0
+PROCESS_TERMINATION_GRACE_SECONDS = 2.0
 SERIAL_FILES = (
     "tests/session/test_admission_heartbeat.py",
     "tests/session/test_capacity.py",
@@ -107,10 +107,20 @@ def check_exit_code(status: int, label: str, *, test_failures: list[str] | None 
     raise GateError(message)
 
 
-def run(command: list[str], *, cwd: Path, env: dict[str, str], label: str, test_failures: list[str] | None = None) -> None:
+def run(
+    command: list[str], *, cwd: Path, env: dict[str, str], label: str,
+    test_failures: list[str] | None = None, clean_process_group: bool = False,
+) -> None:
     log(f"{label}: {command_text(command)}")
-    result = subprocess.run(command, cwd=cwd, env=env)
-    check_exit_code(result.returncode, label, test_failures=test_failures)
+    if clean_process_group:
+        process = subprocess.Popen(command, cwd=cwd, env=env, text=True, start_new_session=True)
+        try:
+            status = process.wait()
+        finally:
+            stop_process_groups([process])
+    else:
+        status = subprocess.run(command, cwd=cwd, env=env).returncode
+    check_exit_code(status, label, test_failures=test_failures)
 
 
 def output(command: list[str], *, cwd: Path, env: dict[str, str], label: str) -> str:
@@ -513,8 +523,8 @@ def plan_digest(plan: dict[str, object]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def stop_shard_groups(processes: list[subprocess.Popen[str]]) -> None:
-    # The uv group leader can exit before its pytest workers.
+def stop_process_groups(processes: list[subprocess.Popen[str]]) -> None:
+    # The group leader can exit before its pytest workers.
     groups = []
     for process in processes:
         try:
@@ -522,7 +532,7 @@ def stop_shard_groups(processes: list[subprocess.Popen[str]]) -> None:
         except ProcessLookupError:
             continue
         groups.append(process)
-    deadline = time.monotonic() + SHARD_TERMINATION_GRACE_SECONDS
+    deadline = time.monotonic() + PROCESS_TERMINATION_GRACE_SECONDS
     while groups:
         for process in groups.copy():
             process.poll()  # Reap the leader so it cannot keep the group alive.
@@ -541,7 +551,7 @@ def stop_shard_groups(processes: list[subprocess.Popen[str]]) -> None:
             break
         time.sleep(0.05)
     for process in processes:
-        process.wait(timeout=SHARD_TERMINATION_GRACE_SECONDS)
+        process.wait(timeout=PROCESS_TERMINATION_GRACE_SECONDS)
 
 
 def run_parallel_shards(
@@ -575,12 +585,12 @@ def run_parallel_shards(
                 if status:
                     print(log_path.read_text()[-12000:], file=sys.stderr)
                     check_exit_code(status, f"pytest shard {shard}", test_failures=test_failures)
-                stop_shard_groups([process])
+                stop_process_groups([process])
                 del processes[shard]
             if processes:
                 time.sleep(0.25)
     finally:
-        stop_shard_groups([process for process, _ in processes.values()])
+        stop_process_groups([process for process, _ in processes.values()])
 
 
 def run_serial_gates(
@@ -632,11 +642,17 @@ def run_remaining_gates(
     smoke_env["VV_AGENT_SIM_TIMING"] = "report" if hosted else "enforce"
     timeout = "300s" if hosted else "90s"
     run(
-        ["timeout", timeout, "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "tests/sim", "-k", "smoke", "-q", "-s"],
+        [
+            "timeout", f"--kill-after={PROCESS_TERMINATION_GRACE_SECONDS:g}s", timeout,
+            "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "pytest", "--strict-markers",
+            "tests/sim", "-k", "smoke", "-q", "-s",
+        ],
         cwd=python_root,
         env=smoke_env,
         label="run seeded simulation smoke",
         test_failures=test_failures,
+        # timeout stops monitoring when uv exits, even if workers are still alive.
+        clean_process_group=True,
     )
     run_install_matrix(python_root, env)
 

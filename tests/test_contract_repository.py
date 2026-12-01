@@ -210,10 +210,58 @@ class ContractRepositoryTests(unittest.TestCase):
             with self.subTest(ci=ci, github=github), mock.patch.object(runner, "run") as execute:
                 runner.run_remaining_gates(ROOT, env, ci=ci)
                 smoke = execute.call_args_list[0]
-                self.assertEqual(smoke.args[0][:2], ["timeout", timeout])
+                self.assertEqual(smoke.args[0][:3], ["timeout", "--kill-after=2s", timeout])
                 self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_SEEDS"], "1000")
                 self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_WORKERS"], "20")
                 self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_TIMING"], timing)
+
+    @unittest.skipUnless(shutil.which("timeout"), "requires GNU timeout")
+    def test_smoke_timeout_cleans_up_workers_that_ignore_term(self) -> None:
+        runner = cross_repository_conformance
+        popen = subprocess.Popen
+        worker = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('worker ready', flush=True); time.sleep(15)"
+        )
+        leader = (
+            "import subprocess, sys; "
+            f"subprocess.run([sys.executable, '-c', {worker!r}])"
+        )
+        for command in (worker, leader):
+            with self.subTest(worker_is_direct=command == worker):
+                processes = []
+
+                def launch(argv, **kwargs):
+                    self.assertTrue(kwargs["start_new_session"])
+                    process = popen(
+                        [*argv[:2], "1.5s", sys.executable, "-c", command],
+                        stdout=subprocess.PIPE,
+                        **kwargs,
+                    )
+                    processes.append(process)
+                    return process
+
+                try:
+                    with (
+                        mock.patch.object(subprocess, "Popen", side_effect=launch),
+                        mock.patch.object(runner, "PROCESS_TERMINATION_GRACE_SECONDS", 0.3),
+                        self.assertRaisesRegex(runner.GateError, "run seeded simulation smoke failed"),
+                    ):
+                        runner.run_remaining_gates(ROOT, os.environ.copy(), ci=False, test_failures=[])
+                    stream = processes[0].stdout
+                    self.assertIsNotNone(stream)
+                    self.assertTrue(select.select([stream], [], [], 1)[0])
+                    self.assertEqual(stream.readline(), "worker ready\n")
+                    self.assertTrue(select.select([stream], [], [], 1)[0], "worker still alive")
+                    self.assertEqual(stream.readline(), "")
+                finally:
+                    for process in processes:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        process.wait(timeout=2)
+                        process.stdout.close()
 
     def test_gate_order_is_shared_with_actions_after_preflight(self) -> None:
         runner = cross_repository_conformance
@@ -526,7 +574,7 @@ class ContractRepositoryTests(unittest.TestCase):
                 try:
                     with (
                         mock.patch.object(subprocess, "Popen", side_effect=launch),
-                        mock.patch.object(cross_repository_conformance, "SHARD_TERMINATION_GRACE_SECONDS", 0.3),
+                        mock.patch.object(cross_repository_conformance, "PROCESS_TERMINATION_GRACE_SECONDS", 0.3),
                     ):
                         args = (Path(tmp), {}, {"assignments": [["first"], ["later"]]}, Path(tmp))
                         if mode == "successful leader":
