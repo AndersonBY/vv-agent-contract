@@ -151,6 +151,7 @@ def conformance_env(*, postgres_dsn: str | None = None) -> dict[str, str]:
         "PYTEST_ADDOPTS",
         "PYTEST_PLUGINS",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+        "VV_AGENT_CONFORMANCE_DIAGNOSTICS_FD",
         "PYTHONPATH",
         "VV_AGENT_TEST_POSTGRES_DSN",
         "PGHOST",
@@ -561,6 +562,9 @@ def run_parallel_shards(
     assert isinstance(assignments, list)
     command = TIMED_PYTEST if test_failures is not None else [*TIMED_PYTEST, "-x"]
     processes: dict[int, tuple[subprocess.Popen[str], Path]] = {}
+    # Keep the full pytest output in the shard log and forward failures to the runner's stderr.
+    diagnostics_fd = os.dup(2)
+    shard_env = {**env, "VV_AGENT_CONFORMANCE_DIAGNOSTICS_FD": str(diagnostics_fd)}
     try:
         for shard, nodes in enumerate(assignments):
             assert isinstance(nodes, list)
@@ -569,11 +573,12 @@ def run_parallel_shards(
                 process = subprocess.Popen(
                     [*command, *nodes],
                     cwd=python_root,
-                    env=env,
+                    env=shard_env,
                     stdout=handle,
                     stderr=subprocess.STDOUT,
                     text=True,
                     start_new_session=True,
+                    pass_fds=(diagnostics_fd,),
                 )
                 processes[shard] = (process, log_path)
             log(f"started pytest shard {shard} with {len(nodes)} test nodes")
@@ -590,6 +595,7 @@ def run_parallel_shards(
             if processes:
                 time.sleep(0.25)
     finally:
+        os.close(diagnostics_fd)
         stop_process_groups([process for process, _ in processes.values()])
 
 

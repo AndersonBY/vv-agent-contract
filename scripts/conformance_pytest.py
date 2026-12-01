@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import traceback
+from contextlib import ExitStack
 
 
 def main() -> int:
@@ -13,7 +14,14 @@ def main() -> int:
 
     delay = float(sys.argv[1])
     # Keep diagnostics in the shard log even while pytest captures a passing test.
-    with os.fdopen(os.dup(2), "w", encoding="utf-8", errors="backslashreplace") as log:
+    with ExitStack() as streams:
+        log = streams.enter_context(os.fdopen(os.dup(2), "w", encoding="utf-8", errors="backslashreplace"))
+        foreground = None
+        foreground_fd = os.environ.pop("VV_AGENT_CONFORMANCE_DIAGNOSTICS_FD", None)
+        if foreground_fd is not None:
+            fd = int(foreground_fd)
+            os.set_inheritable(fd, False)
+            foreground = streams.enter_context(os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace"))
 
         def dump_stacks(nodeid: str) -> None:
             print(f"Slow conformance test after {delay:g}s: {nodeid}", file=log)
@@ -26,8 +34,10 @@ def main() -> int:
         class ConformanceDiagnostics:
             def pytest_runtest_logreport(self, report):
                 if report.failed:
-                    print(f"Conformance failure during {report.when}: {report.nodeid}", file=log)
-                    print(report.longrepr, file=log, flush=True)
+                    diagnostic = f"Conformance failure during {report.when}: {report.nodeid}\n{report.longrepr}"
+                    print(diagnostic, file=log, flush=True)
+                    if foreground is not None:
+                        print(diagnostic, file=foreground, flush=True)
 
             @pytest.hookimpl(wrapper=True)
             def pytest_runtest_protocol(self, item):

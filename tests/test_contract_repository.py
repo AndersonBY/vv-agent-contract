@@ -552,6 +552,7 @@ class ContractRepositoryTests(unittest.TestCase):
                 )
 
                 def launch(command, **kwargs):
+                    kwargs["pass_fds"] = (*kwargs["pass_fds"], write_fd)
                     if command[-1] == "later":
                         if mode == "partial launch":
                             raise OSError("injected launch failure")
@@ -565,7 +566,7 @@ class ContractRepositoryTests(unittest.TestCase):
                             f"subprocess.Popen([sys.executable, '-c', {worker!r}], "
                             f"pass_fds=({write_fd},)); sys.exit({int(mode == 'failed leader')})"
                         )
-                    process = popen([sys.executable, "-c", code], pass_fds=(write_fd,), **kwargs)
+                    process = popen([sys.executable, "-c", code], **kwargs)
                     leaders.append(process)
                     self.assertTrue(select.select([read_fd], [], [], 4)[0], "worker did not start")
                     self.assertEqual(os.read(read_fd, 1), b"1")

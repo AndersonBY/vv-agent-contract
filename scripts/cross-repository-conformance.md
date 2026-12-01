@@ -18,8 +18,10 @@ uv run --no-project --python "$(cat scripts/.python-version)" python scripts/cro
 The runner checks the release artifact, locked dependencies, interpreters,
 database, static checks and collected node IDs. Use `--plan-only` to stop after
 collection. A full run executes simulation smoke and the install matrix first,
-then the serial pytest targets and finally the parallel shards. After an ordinary pytest failure, a local run finishes the serial targets and
-all parallel shards, reports the failed targets, and exits with an error.
+then the serial pytest targets and finally the parallel shards. Failed cases
+print their node IDs and tracebacks immediately, and each shard retains a full
+log. After an ordinary pytest failure, a local run finishes the serial targets
+and all parallel shards, reports the failed targets, and exits with an error.
 Actions stops at the first failing test. Interruptions, collection errors and
 runner failures stop either run immediately.
 
