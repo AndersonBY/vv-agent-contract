@@ -16,8 +16,11 @@ uv run --no-project --python "$(cat scripts/.python-version)" python scripts/cro
 ```
 
 The runner checks the release artifact, locked dependencies, interpreters,
-database, static checks and collected node IDs before executing the shards,
-serial gates, simulation smoke and install matrix. Use `--plan-only` to inspect collection.
+database, static checks and collected node IDs. Use `--plan-only` to stop after
+collection. A full run executes simulation smoke and the install matrix first,
+then the serial pytest targets and finally the parallel shards. On a local
+serial failure, the runner finishes the remaining serial targets and reports
+the failures before exiting. Actions exits on the first failing serial target.
 The cross-repository install matrix builds with the backend pinned in
 `scripts/wheel-build.requirements.txt` and constrains wheel dependencies to the
 selected Python checkout's `uv.lock`. The wheel metadata still selects the

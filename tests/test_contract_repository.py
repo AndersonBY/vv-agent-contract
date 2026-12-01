@@ -207,6 +207,79 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertEqual(smoke.kwargs["label"], "run seeded simulation smoke")
         self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_SEEDS"], "1000")
 
+    def test_gate_order_is_shared_with_actions_after_preflight(self) -> None:
+        runner = cross_repository_conformance
+        plan = {"node_ids": ["tests/test_gate.py::test_case"]}
+        argv = [
+            "conformance", "--python-root", str(ROOT),
+            "--contract-sha", "a" * 40, "--python-sha", "b" * 40,
+            "--postgres-dsn", "postgresql://fixture@127.0.0.1:5432/fixture",
+            "--expected-plan-sha", runner.plan_digest(plan),
+        ]
+        mkdtemp = tempfile.mkdtemp
+        for flags in ([], ["--ci"], ["--plan-only"]):
+            steps = mock.Mock()
+            steps.collect.return_value = plan
+            with (
+                self.subTest(flags=flags),
+                tempfile.TemporaryDirectory() as directory,
+                mock.patch.object(sys, "argv", [*argv, *flags]),
+                mock.patch.object(tempfile, "mkdtemp", side_effect=lambda **kw: mkdtemp(dir=directory, **kw)),
+                mock.patch.multiple(
+                    runner,
+                    check_revision=mock.DEFAULT,
+                    require_command=mock.DEFAULT,
+                    verify_node22=mock.DEFAULT,
+                    verify_python=mock.DEFAULT,
+                    postgres_env=mock.DEFAULT,
+                    probe_postgres=mock.DEFAULT,
+                    contract_checks=steps.contract,
+                    python_preflight=steps.python,
+                    test_plan=steps.collect,
+                    run_remaining_gates=steps.smoke_and_install,
+                    run_serial_gates=steps.serial,
+                    run_parallel_shards=steps.parallel,
+                    write_summary=steps.summary,
+                    log=mock.DEFAULT,
+                ),
+            ):
+                self.assertEqual(runner.main(), 0)
+                expected = ["contract", "python", "collect"]
+                if "--plan-only" not in flags:
+                    expected.extend(["smoke_and_install", "serial", "parallel", "summary"])
+                    self.assertEqual(steps.serial.call_args.kwargs, {"fail_fast": "--ci" in flags})
+                self.assertEqual([call[0] for call in steps.mock_calls], expected)
+
+    def test_local_serial_failures_are_collected_but_actions_stops_early(self) -> None:
+        runner = cross_repository_conformance
+        plan = {"serial_node_ids": list(runner.SERIAL_NODE_IDS[:1])}
+        targets = [*runner.SERIAL_FILES, *plan["serial_node_ids"]]
+        failures = {targets[0], targets[-1]}
+
+        def fail_selected(command, *, cwd, env, label):
+            if command[-1] in failures:
+                raise runner.GateError(f"{label} failed with exit code 1")
+
+        with (
+            mock.patch.object(runner, "run", side_effect=fail_selected) as execute,
+            self.assertRaisesRegex(runner.GateError, "serial pytest failures") as error,
+        ):
+            runner.run_serial_gates(ROOT, {}, plan, fail_fast=False)
+        self.assertEqual([call.args[0] for call in execute.call_args_list], [
+            [*runner.TIMED_PYTEST, target] for target in targets
+        ])
+        for failed in failures:
+            self.assertIn(failed, str(error.exception))
+
+        with (
+            mock.patch.object(runner, "run", side_effect=fail_selected) as execute,
+            self.assertRaisesRegex(runner.GateError, "^run serial gate 1/"),
+        ):
+            runner.run_serial_gates(ROOT, {}, plan, fail_fast=True)
+        self.assertEqual([call.args[0] for call in execute.call_args_list], [
+            [*runner.TIMED_PYTEST, targets[0]]
+        ])
+
     def test_install_matrix_uses_the_selected_checkout_lock(self) -> None:
         env = {"UV_NO_SOURCES": "1"}
         with mock.patch.object(cross_repository_conformance, "run") as execute:

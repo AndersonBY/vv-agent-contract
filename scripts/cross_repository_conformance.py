@@ -564,23 +564,26 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
         stop_shard_groups([process for process, _ in processes.values()])
 
 
-def run_serial_gates(python_root: Path, env: dict[str, str], plan: dict[str, object]) -> None:
-    for index, path in enumerate(SERIAL_FILES):
-        run(
-            [*TIMED_PYTEST, path],
-            cwd=python_root,
-            env=env,
-            label=f"run serial gate {index + 1}/{len(SERIAL_FILES)} {path}",
-        )
+def run_serial_gates(
+    python_root: Path, env: dict[str, str], plan: dict[str, object], *, fail_fast: bool
+) -> None:
     serial_node_ids = plan["serial_node_ids"]
     assert isinstance(serial_node_ids, list)
-    for node_id in serial_node_ids:
-        run(
-            [*TIMED_PYTEST, node_id],
-            cwd=python_root,
-            env=env,
-            label=f"run serial gate {node_id}",
-        )
+    targets = [
+        (path, f"run serial gate {index}/{len(SERIAL_FILES)} {path}")
+        for index, path in enumerate(SERIAL_FILES, start=1)
+    ]
+    targets.extend((node_id, f"run serial gate {node_id}") for node_id in serial_node_ids)
+    failures = []
+    for target, label in targets:
+        try:
+            run([*TIMED_PYTEST, target], cwd=python_root, env=env, label=label)
+        except GateError as exc:
+            if fail_fast:
+                raise
+            failures.append(str(exc))
+    if failures:
+        raise GateError("serial pytest failures:\n" + "\n".join(failures))
 
 
 def run_install_matrix(python_root: Path, env: dict[str, str]) -> None:
@@ -746,9 +749,9 @@ def main() -> int:
             args.plan_file.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
         if args.plan_only:
             return 0
-        run_parallel_shards(python_root, env, plan, log_root)
-        run_serial_gates(python_root, env, plan)
         run_remaining_gates(python_root, env)
+        run_serial_gates(python_root, env, plan, fail_fast=args.ci)
+        run_parallel_shards(python_root, env, plan, log_root)
         write_summary(contract_root, args.contract_sha, args.python_sha, digest, plan)
         log(f"local-equivalent conformance passed for Contract {args.contract_sha} and Python {args.python_sha}")
         if args.trigger_ci:
