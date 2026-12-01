@@ -194,18 +194,26 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertIn('"--shm-size"', runner)
         self.assertIn('"127.0.0.1::5432"', runner)
         self.assertIn('smoke_env["VV_AGENT_SIM_WORKERS"] = "20"', runner)
-        self.assertIn('"timeout", "90s"', runner)
         self.assertIn('"run", "--no-sync"', runner)
         self.assertIn("--shm-size=1g", workflow)
         # Python has no Redis store or Redis tests after the session-kernel cut-over.
         self.assertNotIn("redis", workflow.lower())
 
-    def test_smoke_gate_always_runs_the_full_seed_count(self) -> None:
-        with mock.patch.object(cross_repository_conformance, "run") as execute:
-            cross_repository_conformance.run_remaining_gates(ROOT, {"VV_AGENT_SIM_SEEDS": "1"})
-        smoke = execute.call_args_list[0]
-        self.assertEqual(smoke.kwargs["label"], "run seeded simulation smoke")
-        self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_SEEDS"], "1000")
+    def test_smoke_timing_keeps_the_local_threshold_and_remote_coverage(self) -> None:
+        runner = cross_repository_conformance
+        for ci, github, timing, timeout in (
+            (False, "true", "enforce", "90s"),
+            (True, "false", "enforce", "90s"),
+            (True, "true", "report", "300s"),
+        ):
+            env = {"GITHUB_ACTIONS": github, "VV_AGENT_SIM_SEEDS": "1", "VV_AGENT_SIM_TIMING": "report"}
+            with self.subTest(ci=ci, github=github), mock.patch.object(runner, "run") as execute:
+                runner.run_remaining_gates(ROOT, env, ci=ci)
+                smoke = execute.call_args_list[0]
+                self.assertEqual(smoke.args[0][:2], ["timeout", timeout])
+                self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_SEEDS"], "1000")
+                self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_WORKERS"], "20")
+                self.assertEqual(smoke.kwargs["env"]["VV_AGENT_SIM_TIMING"], timing)
 
     def test_gate_order_is_shared_with_actions_after_preflight(self) -> None:
         runner = cross_repository_conformance
@@ -217,7 +225,7 @@ class ContractRepositoryTests(unittest.TestCase):
             "--expected-plan-sha", runner.plan_digest(plan),
         ]
         mkdtemp = tempfile.mkdtemp
-        for flags in ([], ["--ci"], ["--plan-only"]):
+        for flags in ([], ["--ci"], ["--plan-only"], ["--trigger-ci"]):
             steps = mock.Mock()
             steps.collect.return_value = plan
             with (
@@ -228,6 +236,8 @@ class ContractRepositoryTests(unittest.TestCase):
                 mock.patch.multiple(
                     runner,
                     check_revision=mock.DEFAULT,
+                    check_remote_revision=mock.DEFAULT,
+                    trigger_ci=steps.dispatch,
                     require_command=mock.DEFAULT,
                     verify_node22=mock.DEFAULT,
                     verify_python=mock.DEFAULT,
@@ -243,11 +253,22 @@ class ContractRepositoryTests(unittest.TestCase):
                     log=mock.DEFAULT,
                 ),
             ):
+                if "--trigger-ci" in flags:
+                    def fail_serial(*args, test_failures):
+                        test_failures.append("serial failure")
+
+                    steps.serial.side_effect = fail_serial
+                    with self.assertRaisesRegex(runner.GateError, "serial failure"):
+                        runner.main()
+                    steps.parallel.assert_called_once()
+                    steps.summary.assert_not_called()
+                    steps.dispatch.assert_not_called()
+                    continue
                 self.assertEqual(runner.main(), 0)
                 expected = ["contract", "python", "collect"]
                 if "--plan-only" not in flags:
                     expected.extend(["smoke_and_install", "serial", "parallel", "summary"])
-                    self.assertEqual(steps.serial.call_args.kwargs, {"fail_fast": "--ci" in flags})
+                    self.assertEqual(steps.serial.call_args.kwargs, {"test_failures": None if "--ci" in flags else []})
                 self.assertEqual([call[0] for call in steps.mock_calls], expected)
 
     def test_local_serial_failures_are_collected_but_actions_stops_early(self) -> None:
@@ -256,29 +277,38 @@ class ContractRepositoryTests(unittest.TestCase):
         targets = [*runner.SERIAL_FILES, *plan["serial_node_ids"]]
         failures = {targets[0], targets[-1]}
 
-        def fail_selected(command, *, cwd, env, label):
-            if command[-1] in failures:
-                raise runner.GateError(f"{label} failed with exit code 1")
+        def fail_selected(command, **kwargs):
+            return subprocess.CompletedProcess(command, int(command[-1] in failures))
 
-        with (
-            mock.patch.object(runner, "run", side_effect=fail_selected) as execute,
-            self.assertRaisesRegex(runner.GateError, "serial pytest failures") as error,
-        ):
-            runner.run_serial_gates(ROOT, {}, plan, fail_fast=False)
+        errors = []
+        with mock.patch.object(subprocess, "run", side_effect=fail_selected) as execute:
+            runner.run_serial_gates(ROOT, {}, plan, test_failures=errors)
         self.assertEqual([call.args[0] for call in execute.call_args_list], [
             [*runner.TIMED_PYTEST, target] for target in targets
         ])
-        for failed in failures:
-            self.assertIn(failed, str(error.exception))
+        self.assertEqual(len(errors), len(failures))
+        for target in failures:
+            self.assertTrue(any(target in message for message in errors))
 
         with (
-            mock.patch.object(runner, "run", side_effect=fail_selected) as execute,
+            mock.patch.object(subprocess, "run", side_effect=fail_selected) as execute,
             self.assertRaisesRegex(runner.GateError, "^run serial gate 1/"),
         ):
-            runner.run_serial_gates(ROOT, {}, plan, fail_fast=True)
-        self.assertEqual([call.args[0] for call in execute.call_args_list], [
-            [*runner.TIMED_PYTEST, targets[0]]
-        ])
+            runner.run_serial_gates(ROOT, {}, plan, test_failures=None)
+        self.assertEqual(execute.call_args.args[0], [*runner.TIMED_PYTEST, "-x", targets[0]])
+
+    def test_local_shards_reap_all_groups_and_only_collect_test_failures(self) -> None:
+        runner = cross_repository_conformance
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Two real unsuccessful processes and one successful process.
+            plan = {"assignments": [["raise SystemExit(1)"], ["pass"], ["raise SystemExit(1)"]]}
+            failures = []
+            with mock.patch.object(runner, "TIMED_PYTEST", [sys.executable, "-c"]):
+                runner.run_parallel_shards(root, {}, plan, root, test_failures=failures)
+                self.assertCountEqual(failures, ["pytest shard 0 failed with exit code 1", "pytest shard 2 failed with exit code 1"])
+                with self.assertRaisesRegex(runner.GateError, "exit code 2"):
+                    runner.run_parallel_shards(root, {}, {"assignments": [["raise SystemExit(2)"]]}, root, test_failures=failures)
 
     def test_install_matrix_uses_the_selected_checkout_lock(self) -> None:
         env = {"UV_NO_SOURCES": "1"}

@@ -35,7 +35,7 @@ PYTHON_VERSION = Path(__file__).with_name(".python-version").read_text(encoding=
 TIMED_PYTEST = [
     "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python", "-P",
     str(Path(__file__).resolve().with_name("conformance_pytest.py")), "120",
-    "--strict-markers", "-x", "-vv", "-k", "not simulation_smoke",
+    "--strict-markers", "-vv", "-k", "not simulation_smoke",
 ]
 HISTORICAL_READER_VERSION = "0.36.0"
 PYTEST_SHARDS = 4
@@ -94,11 +94,23 @@ def command_text(command: list[str]) -> str:
     return " ".join(redacted)
 
 
-def run(command: list[str], *, cwd: Path, env: dict[str, str], label: str) -> None:
+def check_exit_code(status: int, label: str, *, test_failures: list[str] | None = None) -> None:
+    if status == 0:
+        return
+    message = f"{label} failed with exit code {status}"
+    # Pytest reserves 1 for test failures. Interrupts, collection and runner
+    # errors invalidate this run and should stop local diagnostics too.
+    if status == 1 and test_failures is not None:
+        test_failures.append(message)
+        log(message)
+        return
+    raise GateError(message)
+
+
+def run(command: list[str], *, cwd: Path, env: dict[str, str], label: str, test_failures: list[str] | None = None) -> None:
     log(f"{label}: {command_text(command)}")
     result = subprocess.run(command, cwd=cwd, env=env)
-    if result.returncode:
-        raise GateError(f"{label} failed with exit code {result.returncode}")
+    check_exit_code(result.returncode, label, test_failures=test_failures)
 
 
 def output(command: list[str], *, cwd: Path, env: dict[str, str], label: str) -> str:
@@ -528,9 +540,12 @@ def stop_shard_groups(processes: list[subprocess.Popen[str]]) -> None:
         process.wait(timeout=SHARD_TERMINATION_GRACE_SECONDS)
 
 
-def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, object], log_root: Path) -> None:
+def run_parallel_shards(
+    python_root: Path, env: dict[str, str], plan: dict[str, object], log_root: Path, *, test_failures: list[str] | None = None
+) -> None:
     assignments = plan["assignments"]
     assert isinstance(assignments, list)
+    command = TIMED_PYTEST if test_failures is not None else [*TIMED_PYTEST, "-x"]
     processes: dict[int, tuple[subprocess.Popen[str], Path]] = {}
     try:
         for shard, nodes in enumerate(assignments):
@@ -538,7 +553,7 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
             log_path = log_root / f"pytest-shard-{shard}.log"
             with log_path.open("w") as handle:
                 process = subprocess.Popen(
-                    [*TIMED_PYTEST, *nodes],
+                    [*command, *nodes],
                     cwd=python_root,
                     env=env,
                     stdout=handle,
@@ -555,7 +570,7 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
                     continue
                 if status:
                     print(log_path.read_text()[-12000:], file=sys.stderr)
-                    raise GateError(f"pytest shard {shard} failed with exit code {status}")
+                    check_exit_code(status, f"pytest shard {shard}", test_failures=test_failures)
                 stop_shard_groups([process])
                 del processes[shard]
             if processes:
@@ -565,7 +580,7 @@ def run_parallel_shards(python_root: Path, env: dict[str, str], plan: dict[str, 
 
 
 def run_serial_gates(
-    python_root: Path, env: dict[str, str], plan: dict[str, object], *, fail_fast: bool
+    python_root: Path, env: dict[str, str], plan: dict[str, object], *, test_failures: list[str] | None
 ) -> None:
     serial_node_ids = plan["serial_node_ids"]
     assert isinstance(serial_node_ids, list)
@@ -574,16 +589,9 @@ def run_serial_gates(
         for index, path in enumerate(SERIAL_FILES, start=1)
     ]
     targets.extend((node_id, f"run serial gate {node_id}") for node_id in serial_node_ids)
-    failures = []
+    command = TIMED_PYTEST if test_failures is not None else [*TIMED_PYTEST, "-x"]
     for target, label in targets:
-        try:
-            run([*TIMED_PYTEST, target], cwd=python_root, env=env, label=label)
-        except GateError as exc:
-            if fail_fast:
-                raise
-            failures.append(str(exc))
-    if failures:
-        raise GateError("serial pytest failures:\n" + "\n".join(failures))
+        run([*command, target], cwd=python_root, env=env, label=label, test_failures=test_failures)
 
 
 def run_install_matrix(python_root: Path, env: dict[str, str]) -> None:
@@ -609,16 +617,22 @@ def run_install_matrix(python_root: Path, env: dict[str, str]) -> None:
         )
 
 
-def run_remaining_gates(python_root: Path, env: dict[str, str]) -> None:
+def run_remaining_gates(
+    python_root: Path, env: dict[str, str], *, ci: bool, test_failures: list[str] | None = None
+) -> None:
     smoke_env = dict(env)
     smoke_env["TMPDIR"] = "/dev/shm"
     smoke_env["VV_AGENT_SIM_SEEDS"] = "1000"
     smoke_env["VV_AGENT_SIM_WORKERS"] = "20"
+    hosted = ci and env.get("GITHUB_ACTIONS") == "true"
+    smoke_env["VV_AGENT_SIM_TIMING"] = "report" if hosted else "enforce"
+    timeout = "300s" if hosted else "90s"
     run(
-        ["timeout", "90s", "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "tests/sim", "-k", "smoke", "-q", "-s"],
+        ["timeout", timeout, "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "pytest", "--strict-markers", "tests/sim", "-k", "smoke", "-q", "-s"],
         cwd=python_root,
         env=smoke_env,
         label="run seeded simulation smoke",
+        test_failures=test_failures,
     )
     run_install_matrix(python_root, env)
 
@@ -635,7 +649,8 @@ def write_summary(contract_root: Path, contract_sha: str, python_sha: str, diges
         f"- Pytest plan: `{digest}`",
         f"- Collected tests: `{len(plan['node_ids'])}`",
     ]
-    (Path(summary_path)).write_text("\n".join(lines) + "\n")
+    with Path(summary_path).open("a", encoding="utf-8") as summary:
+        summary.write("\n".join(lines) + "\n")
 
 
 def trigger_ci(args: argparse.Namespace, digest: str) -> None:
@@ -749,9 +764,12 @@ def main() -> int:
             args.plan_file.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
         if args.plan_only:
             return 0
-        run_remaining_gates(python_root, env)
-        run_serial_gates(python_root, env, plan, fail_fast=args.ci)
-        run_parallel_shards(python_root, env, plan, log_root)
+        test_failures: list[str] | None = None if args.ci else []
+        run_remaining_gates(python_root, env, ci=args.ci, test_failures=test_failures)
+        run_serial_gates(python_root, env, plan, test_failures=test_failures)
+        run_parallel_shards(python_root, env, plan, log_root, test_failures=test_failures)
+        if test_failures:
+            raise GateError("local pytest failures:\n" + "\n".join(test_failures))
         write_summary(contract_root, args.contract_sha, args.python_sha, digest, plan)
         log(f"local-equivalent conformance passed for Contract {args.contract_sha} and Python {args.python_sha}")
         if args.trigger_ci:

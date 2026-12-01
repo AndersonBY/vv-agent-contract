@@ -18,9 +18,16 @@ uv run --no-project --python "$(cat scripts/.python-version)" python scripts/cro
 The runner checks the release artifact, locked dependencies, interpreters,
 database, static checks and collected node IDs. Use `--plan-only` to stop after
 collection. A full run executes simulation smoke and the install matrix first,
-then the serial pytest targets and finally the parallel shards. On a local
-serial failure, the runner finishes the remaining serial targets and reports
-the failures before exiting. Actions exits on the first failing serial target.
+then the serial pytest targets and finally the parallel shards. After an ordinary pytest failure, a local run finishes the serial targets and
+all parallel shards, reports the failed targets, and exits with an error.
+Actions stops at the first failing test. Interruptions, collection errors and
+runner failures stop either run immediately.
+
+The local SQLite smoke requires 1,000 seeds in less than 60 seconds. The
+standard GitHub runner repeats the same 1,000 seeds and invariant checks and
+records its elapsed time separately. The command watchdog is 90 seconds
+locally and 300 seconds on Actions. The complete Actions job has a two-hour
+limit, including setup and both pytest phases.
 The cross-repository install matrix builds with the backend pinned in
 `scripts/wheel-build.requirements.txt` and constrains wheel dependencies to the
 selected Python checkout's `uv.lock`. The wheel metadata still selects the
