@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -172,7 +173,15 @@ def verify_python(command: list[str], *, cwd: Path, env: dict[str, str], label: 
         raise GateError(f"{label} interpreter reports {version}, expected {PYTHON_VERSION}")
 
 
-def check_remote_revision(root: Path, expected: str, label: str, *, env: dict[str, str]) -> None:
+def check_remote_revision(root: Path, expected: str, label: str, *, env: dict[str, str], main_only: bool) -> None:
+    if main_only:
+        advertised = output(
+            ["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"],
+            cwd=root, env=env, label=f"verify {label} on origin/main",
+        )
+        if advertised.rstrip("\n") != f"{expected}\trefs/heads/main":
+            raise GateError(f"{label} {expected} must be the tip of origin/main to record adoption")
+        return
     advertised = output(["git", "ls-remote", "--heads", "--tags", "origin"], cwd=root, env=env, label=f"verify pushed {label}")
     if expected not in {line.split()[0] for line in advertised.splitlines() if line.split()}:
         raise GateError(f"{label} {expected} is not the tip of any branch or tag on origin")
@@ -464,13 +473,14 @@ def test_plan(python_root: Path, env: dict[str, str]) -> dict[str, object]:
             loads[shard] += 1
     if any(not nodes for nodes in assignments):
         raise GateError(f"pytest shard assignment is empty: {loads}")
-    serial_coverage = {
+    serial_coverage = (
         node_id
         for node_id in node_ids
         if node_id.split("::", 1)[0] in SERIAL_FILES or node_id in SERIAL_NODE_IDS
-    }
-    assigned = {node_id for nodes in assignments for node_id in nodes}
-    if assigned & serial_coverage or assigned | serial_coverage != set(node_ids):
+    )
+    assigned = Counter(node_id for nodes in assignments for node_id in nodes)
+    assigned.update(serial_coverage)
+    if len(assigned) != len(node_ids) or assigned != Counter(node_ids):
         raise GateError("pytest plan does not partition the collected test nodes exactly once")
     return {
         "pytest_shards": PYTEST_SHARDS,
@@ -706,8 +716,8 @@ def main() -> int:
     python312 = sys.executable
     verify_python([python312], cwd=contract_root, env=env, label="conformance runner")
     if args.trigger_ci:
-        check_remote_revision(contract_root, args.contract_sha, "Contract revision", env=env)
-        check_remote_revision(python_root, args.python_sha, "Python revision", env=env)
+        check_remote_revision(contract_root, args.contract_sha, "Contract revision", env=env, main_only=args.record_verified)
+        check_remote_revision(python_root, args.python_sha, "Python revision", env=env, main_only=args.record_verified)
     if args.start_postgres:
         postgres_context = LocalPostgres(env)
     else:

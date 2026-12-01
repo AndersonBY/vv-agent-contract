@@ -132,12 +132,29 @@ class ContractRepositoryTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/cross-repository.yml").read_text(
             encoding="utf-8"
         )
+        early_step = workflow.split("- name: Checkout Python implementation", 1)[
+            1
+        ].split("- name: Set up Python", 1)[0]
         recording_step = workflow.split(
             "- name: Update verified support matrix", maxsplit=1
         )[1].split("- name: Commit verified support matrix", maxsplit=1)[0]
 
-        self.assertIn('git -C contract rev-parse origin/main', recording_step)
-        self.assertIn('git -C vv-agent rev-parse origin/main', recording_step)
+        for step in (early_step, recording_step):
+            self.assertIn("if: inputs.record_verified == true", step)
+            for repo in ("contract", "vv-agent"):
+                self.assertIn(f"git -C {repo} ls-remote --exit-code origin refs/heads/main", step)
+
+    def test_record_verified_requires_remote_main_tip(self) -> None:
+        runner = cross_repository_conformance
+        main, candidate = "a" * 40, "b" * 40
+        with mock.patch.object(runner, "output", return_value=f"{main}\trefs/heads/main\n") as query:
+            runner.check_remote_revision(ROOT, main, "Python revision", env={}, main_only=True)
+            with self.assertRaisesRegex(runner.GateError, "must be the tip of origin/main"):
+                runner.check_remote_revision(ROOT, candidate, "Python revision", env={}, main_only=True)
+            self.assertEqual(query.call_args.args[0], ["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"])
+        with mock.patch.object(runner, "output", return_value=f"{candidate}\trefs/heads/candidate\n") as query:
+            runner.check_remote_revision(ROOT, candidate, "Python revision", env={}, main_only=False)
+            self.assertEqual(query.call_args.args[0], ["git", "ls-remote", "--heads", "--tags", "origin"])
 
     def test_validate_workflow_supports_manual_dispatch(self) -> None:
         workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
@@ -251,6 +268,19 @@ class ContractRepositoryTests(unittest.TestCase):
                     self.assertEqual(len(entry_shards), len(declarations))
                 for first, second in normal_files:
                     self.assertEqual(by_node[first], by_node[second])
+
+    def test_test_plan_rejects_duplicate_collected_nodes(self) -> None:
+        runner = cross_repository_conformance
+        parallel = [f"tests/test_parallel_{i}.py::test_run" for i in range(runner.PYTEST_SHARDS)]
+        collected = [*parallel, *runner.SERIAL_NODE_IDS]
+        for duplicate in (parallel[0], *runner.SERIAL_NODE_IDS):
+            with (
+                self.subTest(duplicate=duplicate),
+                mock.patch.object(Path, "is_file", return_value=True),
+                mock.patch.object(runner, "output", return_value="\n".join([*collected, duplicate])),
+                self.assertRaisesRegex(runner.GateError, "exactly once"),
+            ):
+                runner.test_plan(ROOT, {})
 
     def test_local_environment_matches_actions_defaults(self) -> None:
         with mock.patch.dict(

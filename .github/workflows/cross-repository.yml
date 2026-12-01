@@ -85,6 +85,18 @@ jobs:
           ref: ${{ inputs.python_sha }}
           fetch-depth: 0
 
+      - name: Check adoption revisions
+        if: inputs.record_verified == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract_main="$(git -C contract ls-remote --exit-code origin refs/heads/main)"
+          python_main="$(git -C vv-agent ls-remote --exit-code origin refs/heads/main)"
+          test "$contract_main" = "${{ inputs.contract_sha }}"$'\trefs/heads/main' ||
+            { echo "::error::Contract SHA must match origin/main to record adoption"; exit 1; }
+          test "$python_main" = "${{ inputs.python_sha }}"$'\trefs/heads/main' ||
+            { echo "::error::Python SHA must match origin/main to record adoption"; exit 1; }
+
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
@@ -139,8 +151,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C contract rev-parse origin/main)" = "${{ inputs.contract_sha }}"
-          test "$(git -C vv-agent rev-parse origin/main)" = "${{ inputs.python_sha }}"
+          contract_main="$(git -C contract ls-remote --exit-code origin refs/heads/main)"
+          python_main="$(git -C vv-agent ls-remote --exit-code origin refs/heads/main)"
+          test "$contract_main" = "${{ inputs.contract_sha }}"$'\trefs/heads/main' ||
+            { echo "::error::Contract SHA no longer matches origin/main"; exit 1; }
+          test "$python_main" = "${{ inputs.python_sha }}"$'\trefs/heads/main' ||
+            { echo "::error::Python SHA no longer matches origin/main"; exit 1; }
           python_revision="$(git -C vv-agent rev-parse HEAD)"
           run_url="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           python contract/scripts/record_adoption.py \
