@@ -23,7 +23,12 @@ def main() -> int:
                     traceback.print_stack(frame, file=log)
             log.flush()
 
-        class SlowTestDiagnostics:
+        class ConformanceDiagnostics:
+            def pytest_runtest_logreport(self, report):
+                if report.failed:
+                    print(f"Conformance failure during {report.when}: {report.nodeid}", file=log)
+                    print(report.longrepr, file=log, flush=True)
+
             @pytest.hookimpl(wrapper=True)
             def pytest_runtest_protocol(self, item):
                 timer = threading.Timer(delay, dump_stacks, (item.nodeid,))
@@ -38,7 +43,7 @@ def main() -> int:
         # Keep pytest's fatal-signal handler and replace only its timed C dump.
         return pytest.main(
             ["-o", "faulthandler_timeout=0", *sys.argv[2:]],
-            plugins=[SlowTestDiagnostics()],
+            plugins=[ConformanceDiagnostics()],
         )
 
 
