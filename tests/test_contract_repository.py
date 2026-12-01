@@ -439,6 +439,7 @@ class ContractRepositoryTests(unittest.TestCase):
         lock = ROOT / "scripts/historical-reader.requirements.txt"
         self.assertIn("vv-agent[postgres]==0.36.0", lock.read_text(encoding="utf-8"))
         commands = [call.args[0] for call in run_command.call_args_list]
+        self.assertIn(["uv", "run", "--no-sync", "--python", cross_repository_conformance.PYTHON_VERSION, "ty", "check"], commands)
         self.assertIn(
             [
                 "uv", "pip", "sync", "--python", env["VV_AGENT_0360_PYTHON"],

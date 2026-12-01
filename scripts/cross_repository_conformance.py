@@ -392,7 +392,7 @@ def python_preflight(
         label="pytest project",
     )
     run(["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "ruff", "check", "."], cwd=python_root, env=env, label="run Python static lint")
-    run(["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "ty", "check", "src"], cwd=python_root, env=env, label="run Python type check")
+    run(["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "ty", "check"], cwd=python_root, env=env, label="run Python type check")
     run(
         [
             "timeout", "90s", "uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python", "-c",
