@@ -420,6 +420,55 @@ class ContractRepositoryTests(unittest.TestCase):
                 for first, second in normal_files:
                     self.assertEqual(by_node[first], by_node[second])
 
+    def test_shard_file_moves_preserve_partition_and_paging_order(self) -> None:
+        runner = cross_repository_conformance
+        capability, batch = (move[0] for move in runner.SHARD_FILE_MOVES)
+        paging = f"{runner.WAIT_DECLARATIONS_FILE}::test_local_declaration_preserves_inbox_paging_and_consumption_order"
+        parallel = [
+            f"{paging}[postgres-declared-runner]",
+            f"{runner.WAIT_DECLARATIONS_FILE}::test_other_wait",
+        ]
+        for mode in ("declared", "undeclared"):
+            for entry in ("app_server", "interactive", "runner"):
+                parallel.append(f"{paging}[sqlite-{mode}-{entry}]")
+        files_by_size = (
+            ("tests/test_a.py", 14),
+            (capability, 13),
+            ("tests/test_b.py", 12),
+            (batch, 11),
+            ("tests/test_c.py", 10),
+            ("tests/test_d.py", 9),
+        )
+        for path, size in files_by_size:
+            parallel.extend(f"{path}::test_case_{index}" for index in range(size))
+        with (
+            mock.patch.object(Path, "is_file", return_value=True),
+            mock.patch.object(runner, "output", return_value="\n".join([*parallel, *runner.SERIAL_NODE_IDS])),
+        ):
+            with mock.patch.object(runner, "SHARD_FILE_MOVES", ()):
+                original = runner.test_plan(ROOT, {})
+            new = runner.test_plan(ROOT, {})
+            self.assertEqual(new, runner.test_plan(ROOT, {}))
+            with mock.patch.object(runner, "SHARD_FILE_MOVES", ((capability, 1, 2), (batch, 2, 0))):
+                self.assertEqual(original, runner.test_plan(ROOT, {}))
+
+        def contains_file(node, path):
+            return node.split("::", 1)[0] == path
+
+        self.assertCountEqual([node for shard in new["assignments"] for node in shard], parallel)
+        self.assertEqual(new["loads"], [len(shard) for shard in new["assignments"]])
+        for path, source, target in ((capability, 1, 2), (batch, 3, 0)):
+            self.assertEqual(
+                [node for node in original["assignments"][source] if contains_file(node, path)],
+                [node for node in new["assignments"][target][:-2] if contains_file(node, path)],
+            )
+            self.assertTrue(any(contains_file(node, path) for node in new["assignments"][target]))
+        for before, after in zip(original["assignments"], new["assignments"], strict=True):
+            self.assertEqual(
+                [node for node in before if node.split("::", 1)[0] not in (capability, batch)],
+                [node for node in after if node.split("::", 1)[0] not in (capability, batch)],
+            )
+
     def test_test_plan_rejects_duplicate_collected_nodes(self) -> None:
         runner = cross_repository_conformance
         parallel = [f"tests/test_parallel_{i}.py::test_run" for i in range(runner.PYTEST_SHARDS)]

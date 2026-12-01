@@ -74,6 +74,12 @@ WAIT_DECLARATIONS_FILE = "tests/session/test_local_wait_declarations.py"
 SQLITE_WAIT_PAGING_PREFIX = (
     f"{WAIT_DECLARATIONS_FILE}::test_local_declaration_preserves_inbox_paging_and_consumption_order[sqlite-"
 )
+# Whole-file moves measured on Python 112bb6a. Their benefit depends on the
+# original shard layout, including the PostgreSQL wait declarations on shard 1.
+SHARD_FILE_MOVES = (
+    ("tests/session/test_capability_parity.py", 1, 2),
+    ("tests/session/test_batch_children.py", 3, 0),
+)
 
 
 class GateError(RuntimeError):
@@ -498,6 +504,22 @@ def test_plan(python_root: Path, env: dict[str, str]) -> dict[str, object]:
             shard = sqlite_shards[index % len(sqlite_shards)]
             assignments[shard].append(node_id)
             loads[shard] += 1
+    if wait_declarations_shard == 1 and all(
+        path in grouped and grouped[path][0] in assignments[source]
+        for path, source, _ in SHARD_FILE_MOVES
+    ):
+        for path, source, target in SHARD_FILE_MOVES:
+            nodes = grouped[path]
+            start = assignments[source].index(nodes[0])
+            del assignments[source][start : start + len(nodes)]
+            target_nodes = assignments[target]
+            paging_start = next(
+                (index for index, node in enumerate(target_nodes) if node.startswith(SQLITE_WAIT_PAGING_PREFIX)),
+                len(target_nodes),
+            )
+            target_nodes[paging_start:paging_start] = nodes
+            loads[source] -= len(nodes)
+            loads[target] += len(nodes)
     if any(not nodes for nodes in assignments):
         raise GateError(f"pytest shard assignment is empty: {loads}")
     serial_coverage = (
