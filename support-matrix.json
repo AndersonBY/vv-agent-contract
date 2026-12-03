@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "contract_version": "42.0.0",
-  "status": "pending-adoption",
+  "status": "verified",
   "required_implementations": [
     "python"
   ],
@@ -10,8 +10,8 @@
       "repository": "https://github.com/AndersonBY/vv-agent",
       "branch": "main",
       "contract_version": "42.0.0",
-      "status": "pending-adoption",
-      "verified_revision": null
+      "status": "verified",
+      "verified_revision": "e545212d42275ff673d6765099f14647259567bb"
     },
     "rust": {
       "repository": "https://github.com/AndersonBY/vv-agent-rs",
@@ -22,7 +22,7 @@
       "verified_revision": "00f4240786f1adea1dc0c4730da8ddd06a5ab8ac"
     }
   },
-  "adoption_note": "Contract 42.0.0 defines structural runtime tracing and retained S1 compaction counting evidence. Python adoption requires the immutable lock, producer equality on the combined implementation and full cross-repository conformance. W3 level-3 execution remains a separate allocation. Rust remains frozen.",
-  "last_verified_at": null,
-  "cross_repository_run": null
+  "adoption_note": "v42.0.0 passed the required implementation snapshots and cross-repository producer gates.",
+  "last_verified_at": "2026-12-03T03:04:39Z",
+  "cross_repository_run": "https://github.com/AndersonBY/vv-agent-contract/actions/runs/47020003975"
 }
