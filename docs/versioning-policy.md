@@ -325,3 +325,11 @@ subject to its separate allocation. Only an explicitly selected trusted level-4
 bound may authorize a level-4 turn. Its authenticated `turn_started` retains the
 level-4 admission requirement even when no level-4 envelope was needed during the
 turn. See [the release notes](release-42.0.0.md).
+
+## 43.0.0 approval and turn control notification routing
+
+Removing implicit subscription during recovery after `approval/resolve`,
+`turn/action` and `turn/interrupt` changes which connections can receive live
+notifications. This is a major behavior release. The existing App Server v5
+request and notification shapes, record and inbox envelopes, and storage version
+are retained. See [the release notes](release-43.0.0.md).

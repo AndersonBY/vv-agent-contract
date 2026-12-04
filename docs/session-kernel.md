@@ -1058,6 +1058,16 @@ request to its retained operation, attempt, scope and request digest, and pushes
 an approval_answer inbox input. It never accepts caller-selected binding fields.
 The original absolute deadline and timeoutDecision remain authoritative.
 
+The successful `approval/resolve` response has an empty result object.
+`approval/resolve`, `turn/action` and `turn/interrupt` leave the sender's
+subscriptions unchanged and grant no read permission. Applying the durable
+input and recovering the affected turn do not require a subscription from
+the sender. Live lifecycle notifications for the affected thread go only to
+its authorized subscribers. The sender can recover the outcome through an
+independently authorized `thread/read`, `thread/resume` or `thread/events/list`
+request. An authorized `thread/resume` can establish a subscription with
+`subscribe` enabled.
+
 ### Replay
 
 `thread/read` and `thread/resume` return the complete snapshot; afterItemId is

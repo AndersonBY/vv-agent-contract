@@ -1,5 +1,11 @@
 # Changelog
 
+## 43.0.0 — draft
+
+The server can recover a turn after `approval/resolve`, `turn/action` or
+`turn/interrupt` without subscribing the sender. Live notifications go to
+authorized subscribers. See [release notes](docs/release-43.0.0.md).
+
 ## 42.0.0
 
 Runtime spans project verified structural S1 records. Start metadata is empty
