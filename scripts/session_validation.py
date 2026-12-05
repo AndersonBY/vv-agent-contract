@@ -454,6 +454,16 @@ def validate_provider_lookup_result(root: Path, value: dict[str, Any]) -> None:
     require(bool(value["evidence"]), "lookup evidence missing")
     validate_provider_outcome_binding(binding, outcome)
     if outcome is not None and outcome["kind"] == "Definitive":
+        contract = load_json(root / "fixtures/bounded_tool_result.json")["result_contract"]
+        result = outcome["result"]
+        require(
+            set(contract["required_fields"]) <= set(result),
+            "definitive tool result missing required fields",
+        )
+        require(
+            result["status_code"] in ("SUCCESS", "ERROR"),
+            "definitive tool result status must be terminal",
+        )
         require(bool(outcome["evidence"]), "definitive evidence missing")
     if outcome is not None and outcome["kind"] == "Unknown":
         require(bool(outcome["reason"]), "unknown reason missing")

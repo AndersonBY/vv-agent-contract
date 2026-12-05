@@ -237,6 +237,24 @@ class ExecutionWorkerW3Tests(unittest.TestCase):
             {"kind", "handle", "yield_on_steer"},
         )
 
+    def test_exited_lookup_requires_a_complete_terminal_tool_result(self) -> None:
+        result = copy.deepcopy(
+            next(
+                vector["result"]
+                for vector in self.fixture["lookup_results"]
+                if vector["result"]["status"] == "exited"
+            )
+        )
+        session.validate_provider_lookup_result(ROOT, result)
+        body = result["outcome"]["result"]
+        directive = body.pop("directive")
+        with self.assertRaisesRegex(session.ValidationError, "missing required fields"):
+            session.validate_provider_lookup_result(ROOT, result)
+        body["directive"] = directive
+        body["status_code"] = "RUNNING"
+        with self.assertRaisesRegex(session.ValidationError, "status must be terminal"):
+            session.validate_provider_lookup_result(ROOT, result)
+
     def test_lookup_storage_is_one_validated_content_ref(self) -> None:
         storage = self.fixture["lookup_storage_boundary"]
         retained = storage["retained_evidence"]

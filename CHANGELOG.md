@@ -1,5 +1,10 @@
 # Changelog
 
+## 43.0.1 — draft
+
+Add the existing required tool result `directive` to the synthetic W3 exited
+lookup vector. See [release notes](docs/release-43.0.1.md).
+
 ## 43.0.0 — draft
 
 The server can recover a turn after `approval/resolve`, `turn/action` or
