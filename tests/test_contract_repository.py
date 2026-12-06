@@ -2693,7 +2693,7 @@ class ContractRepositoryTests(unittest.TestCase):
             synced = contract_snapshot.sync_snapshot(args)
             checked = contract_snapshot.check_lock(implementation, "contract.lock.json")
 
-            self.assertEqual(synced["fixture_files"], 80)
+            self.assertEqual(synced["fixture_files"], build["fixture_files"])
             self.assertEqual(checked["contract_revision"], revision)
             contract_snapshot.compare_trees(
                 ROOT / "fixtures", implementation / "tests/fixtures/parity"
