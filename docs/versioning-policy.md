@@ -300,10 +300,11 @@ existing allocation without a new storage discriminator, migration or v42 releas
 No Rust support is claimed for the current boundary.
 
 `fixtures/worker_compatibility.json` and `fixtures/execution_worker_w3.json` are
-contract-allocation-only. They have no producer capture and are excluded from
-adoption evidence. Python producer capture and all implementation gates remain
-pending. Rust remains frozen at 23.0.0 / 0.21.x. See the
-[41.0.0 release allocation](release-41.0.0.md) for the original scope.
+contract-allocation-only. The original scope is recorded in the
+[41.0.0 release allocation](release-41.0.0.md). The
+[43.0.2 draft evidence](release-43.0.2.md) adds signed Python producer captures
+for W3 on SQLite and PostgreSQL. Python adoption remains pending and Rust remains
+frozen at 23.0.0 / 0.21.x.
 
 B5 compaction source authority is deferred from 41.0.0. It would replace the
 preimage and validation of existing `context_compacted.source_digest` and

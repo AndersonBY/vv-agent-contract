@@ -654,10 +654,11 @@ class ContractRepositoryTests(unittest.TestCase):
         report = contractctl.validate_contract(ROOT)
         matrix = json.loads((ROOT / "support-matrix.json").read_text(encoding="utf-8"))
 
-        self.assertEqual(report["version"], "43.0.1")
+        self.assertEqual(report["version"], "43.0.2")
         self.assertEqual(report["domains"], 18)
-        self.assertEqual(report["fixture_files"], 80)
-        self.assertEqual(report["manifest_entries"], 79)
+        self.assertEqual(report["fixture_files"], 83)
+        self.assertEqual(report["manifest_entries"], 82)
+        self.assertEqual(report["w3_producer_backends"], 2)
         self.assertEqual(report["counting_producer_modes"], 3)
         self.assertEqual(report["adoption_status"], matrix["status"])
 

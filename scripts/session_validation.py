@@ -1837,6 +1837,202 @@ def validate_compaction_counting_producer(root: Path, capture: dict[str, Any]) -
     return len(modes)
 
 
+def validate_w3_producer_capture(root: Path, capture: dict[str, Any]) -> int:
+    directory = root / "fixtures/execution_worker_w3_producer"
+    provenance = capture["provenance"]
+    require(
+        capture["schema_version"] == "vv-agent.execution-worker-w3-producer-capture.v1"
+        and capture["contract_version"] == "43.0.1"
+        and capture["status"] == "producer-captured"
+        and provenance["producer_repository"]
+        == "https://github.com/AndersonBY/vv-agent"
+        and provenance["producer_capture"] is True
+        and provenance["adoption_evidence"] is False
+        and provenance["source_worktree_dirty"] is False
+        and all(
+            re.fullmatch(r"[0-9a-f]{40}", provenance[field])
+            for field in ("source_revision", "source_tree", "contract_revision")
+        )
+        and re.fullmatch(r"[0-9a-f]{64}", provenance["plan_sha256"]),
+        "W3 producer capture provenance",
+    )
+    exports = capture["exports"]
+    require(set(exports) == {"sqlite", "postgres"}, "W3 producer capture backends")
+    require(
+        exports["sqlite"]["sha256"] != exports["postgres"]["sha256"],
+        "W3 producer exports must be distinct",
+    )
+    record_schema, storage_schema, inbox_schema = (
+        load_json(root / "fixtures" / f"session_{kind}.schema.json")
+        for kind in ("record", "storage_envelope", "inbox")
+    )
+    for backend, source in exports.items():
+        label = f"W3 producer/{backend}"
+        engine = source["engine"]
+        require(
+            source["pytest_node"]
+            == "tests/session/test_w3_recovery.py::"
+            f"test_independent_signed_first_input_drives_without_resubmission[{backend}]"
+            and engine["name"] == backend
+            and (
+                engine["transport"] == "file"
+                and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", engine["version"])
+                if backend == "sqlite"
+                else engine["transport"] == "tcp"
+                and engine["version_num"] // 10000 == 17
+            ),
+            f"{label}: source node or SQL transport",
+        )
+        raw = (directory / f"{backend}.jsonl").read_bytes()
+        require(
+            hashlib.sha256(raw).hexdigest() == source["sha256"],
+            f"{label}: capture bytes",
+        )
+        header, *body, manifest = [
+            strict_json_loads(line) for line in raw.decode("utf-8").splitlines()
+        ]
+        head = source["cold_head"]
+        tenant, session_id = head["tenant_id"], head["session_id"]
+        require(
+            (tenant, session_id, head["key_id"], head["final_seq"])
+            == ("default", "w3-command", "w3-recovery-test", 25)
+            and header
+            == {
+                "line": "header",
+                "export_version": 1,
+                "storage_major": "S1",
+                "content_mode": "skeleton",
+                "tenant_id": tenant,
+                "session_id": session_id,
+                "head_seq": 25,
+                "chain_digest": head["chain_digest"],
+            }
+            and manifest
+            == {
+                "line": "manifest",
+                "head_seq": 25,
+                "chain_digest": head["chain_digest"],
+                "record_lines": 25,
+                "checkpoint_lines": 25,
+                "inbox_lines": 2,
+            }
+            and Counter(row["line"] for row in body)
+            == {"record": 25, "checkpoint": 25, "inbox": 2},
+            f"{label}: content-free export or cold head",
+        )
+        records = [row for row in body if row["line"] == "record"]
+        wires = [row["record"] for row in records]
+        chain = initial_chain(tenant, session_id)
+        chains = []
+        for seq, (row, canonical) in enumerate(
+            zip(records, jcs_batch(root, wires), strict=True), 1
+        ):
+            wire, envelope = row["record"], row["storage_envelope"]
+            validate_schema(wire, record_schema)
+            validate_schema(
+                envelope, storage_schema["$defs"]["Envelope"], storage_schema
+            )
+            digest = hashlib.sha256(canonical).hexdigest()
+            chain = frame_chain(chain, seq, digest)
+            chains.append((seq, chain))
+            require(
+                set(row) == {"line", "record", "storage_envelope"}
+                and wire["record_id"] == record_id(wire)
+                and wire["session_id"] == session_id
+                and (
+                    envelope["tenant_id"],
+                    envelope["session_id"],
+                    envelope["seq"],
+                    envelope["record_digest"],
+                    envelope["chain_digest"],
+                )
+                == (tenant, session_id, seq, digest, chain),
+                f"{label}: record identity, chain or scope",
+            )
+        checkpoints = [row for row in body if row["line"] == "checkpoint"]
+        require(
+            chain == head["chain_digest"]
+            and [(row["seq"], row["chain_digest"]) for row in checkpoints] == chains,
+            f"{label}: checkpoints or final chain",
+        )
+        inbox = [row for row in body if row["line"] == "inbox"]
+        for row in inbox:
+            validate_schema(row["input"], inbox_schema)
+        first, lookup = inbox
+        require(
+            first["input_seq"] == 1
+            and first["input"]["input_id"] == "publisher-first"
+            and first["input"]["kind"] == "user"
+            and lookup["input"]["kind"] == "provider_evidence"
+            and lookup["input"]["feature_level"] == 3,
+            f"{label}: original publisher input and level-3 lookup",
+        )
+        for row in inbox:
+            seq = row["consumed_seq"]
+            require(
+                type(seq) is int and 1 <= seq <= len(wires),
+                f"{label}: inbox consumption sequence",
+            )
+            applied = wires[seq - 1]
+            require(
+                applied["kind"] == "input_applied"
+                and applied["payload"]["input"] == row["input"],
+                f"{label}: committed original inbox stub",
+            )
+        launch = source["single_test_registry_launch"]
+        command = [
+            row
+            for row in records
+            if row["record"]["operation_id"] == launch["operation_id"]
+        ]
+        require(
+            [row["record"]["kind"] for row in command]
+            == ["op_planned", "op_prepared", "op_started", "op_completed"],
+            f"{label}: original command transition",
+        )
+        plan, prepared, started, completed = [row["record"] for row in command]
+        epochs = [row["storage_envelope"]["writer_epoch"] for row in command]
+        terminals = [row for row in records if row["record"]["kind"] == "turn_ended"]
+        require(len(terminals) == 1, f"{label}: single turn terminal")
+        terminal = terminals[0]
+        turn_id = f"{session_id}/turn/publisher-first"
+        require(
+            launch["effect_started"] is True
+            and launch["attempt"] == 1
+            and all(
+                lookup["input"]["payload"][key] == launch[key]
+                for key in ("operation_id", "attempt", "request_digest")
+            )
+            and all(
+                wire["attempt"] == 1 and wire["turn_id"] == turn_id
+                for wire in (plan, prepared, started, completed)
+            )
+            and plan["feature_level"] == prepared["feature_level"] == 3
+            and plan["payload"]["execution_identity"]["execution_id"]
+            == launch["execution_id"]
+            and all(
+                wire["payload"]["idempotency_key"] == launch["idempotency_key"]
+                for wire in (plan, prepared)
+            )
+            and all(
+                wire["payload"]["request_digest"] == launch["request_digest"]
+                for wire in (plan, prepared, completed)
+            )
+            and completed["payload"]["execution_started"] is True
+            and len(set(epochs[:3])) == 1
+            and epochs[0] < epochs[-1] <= terminal["storage_envelope"]["writer_epoch"]
+            and command[-1]["storage_envelope"]["seq"]
+            < terminal["storage_envelope"]["seq"]
+            and terminal["record"]["turn_id"] == turn_id
+            and terminal["record"]["payload"]["status"] == "completed"
+            and terminal["record"]["payload"]["unconfirmed_operations"] == []
+            and {"operation_id": launch["operation_id"], "attempt": 1}
+            in terminal["record"]["payload"]["adopted_results"],
+            f"{label}: original launch binding and takeover terminal",
+        )
+    return len(exports)
+
+
 def validate_session_fixtures(root: Path) -> dict[str, int]:
     fixtures = root / "fixtures"
     documents = {p.name: load_json(p) for p in fixtures.glob("*.json")}
@@ -1888,6 +2084,9 @@ def validate_session_fixtures(root: Path) -> dict[str, int]:
         root, codec, documents["trusted_storage_s1.json"]
     )
     w3_report = validate_execution_worker_w3(root)
+    w3_report["w3_producer_backends"] = validate_w3_producer_capture(
+        root, load_json(fixtures / "execution_worker_w3_producer/provenance.json")
+    )
     for node in walk([current_documents, streams]):
         if not isinstance(node, dict) or not isinstance(node.get("kind"), str):
             continue

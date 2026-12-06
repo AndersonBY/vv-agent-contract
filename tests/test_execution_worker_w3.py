@@ -51,6 +51,21 @@ class ExecutionWorkerW3Tests(unittest.TestCase):
             },
         )
 
+    def test_signed_dual_sql_producer_capture(self) -> None:
+        capture = contractctl.load_json(
+            ROOT / "fixtures/execution_worker_w3_producer/provenance.json"
+        )
+        self.assertEqual(session.validate_w3_producer_capture(ROOT, capture), 2)
+        for field in ("adoption_evidence", "source_worktree_dirty"):
+            with self.subTest(field=field), self.assertRaises(session.ValidationError):
+                changed = copy.deepcopy(capture)
+                changed["provenance"][field] = True
+                session.validate_w3_producer_capture(ROOT, changed)
+        with self.assertRaises(session.ValidationError):
+            changed = copy.deepcopy(capture)
+            changed["exports"]["postgres"]["cold_head"]["final_seq"] -= 1
+            session.validate_w3_producer_capture(ROOT, changed)
+
     def test_execution_identity_is_stable_across_attempt_context(self) -> None:
         vector = self.fixture["identity_vectors"][0]
         identity = vector["identity"]

@@ -982,9 +982,9 @@ by itself to resend: its encrypted `provider_lookup` evidence MUST commit before
 the retry start is emitted. A crash, rejection, failed persistence, missing
 owner/slot binding, or second submission makes the boundary query/evidence-only.
 The W3 synthetic vectors are in
-`fixtures/execution_worker_w3.json`; they record no producer capture. The fixture
-does not add an HTTP proxy, execution registry, ledger, record kind or second
-outcome enum. Python W3 adoption remains required work.
+`fixtures/execution_worker_w3.json`. The [43.0.2 draft evidence](release-43.0.2.md)
+records the signed Python producer path on SQLite and PostgreSQL. Python W3
+adoption remains required work.
 
 ### Submission and control
 

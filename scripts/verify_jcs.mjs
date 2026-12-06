@@ -372,9 +372,61 @@ function verifyCompactionCountingProducer(capture) {
   }
 }
 
+function verifyW3ProducerCaptures() {
+  const directory = "execution_worker_w3_producer";
+  const capture = readFixture(`${directory}/provenance.json`);
+  const keyId = "w3-recovery-test";
+  const publicKey = "ZcU/2p0asYNOyEAT1qzztrlTF9ZrpnB7kScRtQdbI84=";
+  if (capture.signer.key_id !== keyId || capture.signer.public_key !== publicKey) fail("W3 producer signer");
+  const key = crypto.createPublicKey({
+    key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(publicKey, "base64").toString("base64url") },
+    format: "jwk",
+  });
+  const jcs = value => Buffer.from(canonicalize(value), "utf8");
+  function verifySignature(label, fields, signature) {
+    const bytes = Buffer.from(signature, "base64");
+    if (fields.key_id !== keyId || bytes.length !== 64 || bytes.toString("base64") !== signature ||
+        !crypto.verify(null, jcs(fields), key, bytes)) fail(`${label}: signature`);
+  }
+  for (const backend of ["sqlite", "postgres"]) {
+    const label = `W3 producer/${backend}`;
+    const raw = fs.readFileSync(path.join(ROOT, "fixtures", directory, `${backend}.jsonl`));
+    const rows = raw.toString("utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+    const source = capture.exports[backend];
+    if (!raw.equals(Buffer.from(rows.map(canonicalize).join("\n") + "\n", "utf8")) || sha256(raw) !== source.sha256) {
+      fail(`${label}: canonical export bytes or digest`);
+    }
+    const [header] = rows;
+    const { tenant_id, session_id } = source.cold_head;
+    if (header.tenant_id !== tenant_id || header.session_id !== session_id) fail(`${label}: signature scope`);
+    const scope = { tenant_id, session_id };
+    const records = rows.filter(row => row.line === "record");
+    for (const row of rows) {
+      if (row.line === "checkpoint") {
+        const { line, signature, ...fields } = row;
+        verifySignature(`${label}/checkpoint`, { domain: "vv-agent/S1/checkpoint", ...scope, ...fields }, signature);
+      } else if (row.line === "inbox") {
+        const { input, input_seq, received_ms, consumed_seq } = row;
+        const { admission_key_id: key_id, admission_signed_ms: signed_ms, admission_signature: signature } = input.admission_proof;
+        const body_digest = sha256(jcs({ ...input, admission_proof: null }));
+        verifySignature(`${label}/admission`, {
+          domain: "vv-agent/S1/input", ...scope, input_id: input.input_id, input_seq,
+          received_ms, body_digest, key_id, signed_ms,
+        }, signature);
+        const applied = records[consumed_seq - 1].record.payload.input_proof;
+        if (!jcs(applied).equals(jcs({ input_seq, received_ms, key_id, signed_ms, signature }))) {
+          fail(`${label}: committed admission proof does not match the inbox`);
+        }
+      }
+    }
+  }
+}
+
 if (process.argv.includes("--write")) fail("Producer fixtures are immutable here; regenerate them at source");
 const verifyCountingProducer = process.argv.includes("--verify-counting-producer");
-if (process.argv.includes("--canonicalize") || verifyCountingProducer) {
+if (process.argv.includes("--verify-w3-producer")) {
+  verifyW3ProducerCaptures();
+} else if (process.argv.includes("--canonicalize") || verifyCountingProducer) {
   let source = "";
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) source += chunk;
@@ -420,7 +472,8 @@ if (process.argv.includes("--canonicalize") || verifyCountingProducer) {
   verifyPrompts();
   verifyToolResults();
   verifyExecutionWorkerW3();
+  verifyW3ProducerCaptures();
   verifyCompactionCounting();
   verifyCompactionCountingProducer(readFixture("session_compaction_counting_producer.json"));
-  process.stdout.write(`JCS verified: ${codec.vectors.length} session vectors, W3 identity and command bytes, compaction count digests and producer signatures, record diagnostic bytes, invalid byte hashes, nested digests, action identities, projections and prompts\n`);
+  process.stdout.write(`JCS verified: ${codec.vectors.length} session vectors, W3 identity, command bytes and producer signatures, compaction count digests and producer signatures, record diagnostic bytes, invalid byte hashes, nested digests, action identities, projections and prompts\n`);
 }

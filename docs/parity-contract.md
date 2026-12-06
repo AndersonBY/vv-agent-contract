@@ -85,8 +85,9 @@ logged retry. `running` reuses the original execution, `exited` reconciles a
 Definitive result and `unknown` never retries start. Binding or authorization
 mismatch rejects before new effects, while malformed results retain
 `provider_result_invalid`. Level-2 workers and readers reject level-3 bodies before
-decode. The current W3 fixture is synthetic contract allocation only; no producer
-or environment implementation is claimed.
+decode. The W3 vectors describe the contract allocation. Signed Python producer
+captures for a synthetic worker handoff on both SQL stores are recorded in the
+[43.0.2 draft evidence](release-43.0.2.md). Python adoption remains pending.
 
 Delegation uses one child-session admission/delivery mechanism, including configured
 children, Agent.as_tool, background tasks and handoff. Child WAIT_USER cannot

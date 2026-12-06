@@ -1,5 +1,10 @@
 # Changelog
 
+## 43.0.2 — draft
+
+Add signed W3 recovery exports from the Python producer on SQLite and
+PostgreSQL. See [release notes](docs/release-43.0.2.md).
+
 ## 43.0.1 — draft
 
 Add the existing required tool result `directive` to the synthetic W3 exited

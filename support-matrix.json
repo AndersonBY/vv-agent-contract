@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "contract_version": "43.0.1",
+  "contract_version": "43.0.2",
   "status": "pending-adoption",
   "required_implementations": [
     "python"
@@ -9,7 +9,7 @@
     "python": {
       "repository": "https://github.com/AndersonBY/vv-agent",
       "branch": "main",
-      "contract_version": "43.0.1",
+      "contract_version": "43.0.2",
       "status": "pending-adoption",
       "verified_revision": null
     },
@@ -22,7 +22,7 @@
       "verified_revision": "00f4240786f1adea1dc0c4730da8ddd06a5ab8ac"
     }
   },
-  "adoption_note": "43.0.1 corrects the synthetic W3 exited result fixture. Python snapshot adoption and central conformance are pending.",
+  "adoption_note": "43.0.2 adds signed W3 synthetic producer captures from SQLite and PostgreSQL. Python snapshot adoption and central conformance are pending.",
   "last_verified_at": null,
   "cross_repository_run": null
 }
