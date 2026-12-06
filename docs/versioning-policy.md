@@ -334,3 +334,12 @@ Removing implicit subscription during recovery after `approval/resolve`,
 notifications. This is a major behavior release. The existing App Server v5
 request and notification shapes, record and inbox envelopes, and storage version
 are retained. See [the release notes](release-43.0.0.md).
+
+## 44.0.0 content trust and strict policy
+
+New typed tool metadata and model-visible rendering are a Contract major.
+An opt-in S1 feature-level-5 `session_created` uses the existing bootstrap
+payload. It raises the storage format floor before an earlier worker can
+claim the session. Earlier session bytes and absent behavior remain readable
+without conversion. The S1 storage major, inbox envelope and App Server v5
+are retained. See [the release notes](release-44.0.0.md).

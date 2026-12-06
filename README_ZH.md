@@ -1,8 +1,8 @@
 # vv-agent-contract
 
-语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。43.0.2 加入 Python W3 在 SQLite 和 PostgreSQL 上用合成输入生成的签名证据。Python adoption 待完成。
-W3 level 3 执行 worker 仍处于契约分配阶段。Rust 仍冻结于已验证的
-23.0.0 / 0.21.x。参见[发布说明](docs/release-43.0.2.md)。
+语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。44.0.0 草案定义
+S1 level 5 内容信任标记和严格策略。Python adoption 待完成。Rust 仍冻结于已验证的
+23.0.0 / 0.21.x。参见[发布说明](docs/release-44.0.0.md)。
 
 实现通过 contract.lock.json 锁定精确版本、revision、artifact 与 manifest 摘要；
 vendored snapshot 只能由同步脚本生成。共享行为先在本仓库定义，再由真实 producer
@@ -23,5 +23,6 @@ python3 scripts/contractctl.py build --output-dir dist
 - [Budgets](docs/run-budgets.md)
 - [Prompts and tool recovery](docs/prompt-bundles-and-tool-results.md)
 - [Tool metadata](docs/tool-metadata-and-telemetry.md)
+- [内容信任和严格策略](docs/content-trust.md)
 - [Authoring and adoption](docs/change-workflow.md)
 - [Version policy](docs/versioning-policy.md)

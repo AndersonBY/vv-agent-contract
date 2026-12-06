@@ -7,7 +7,7 @@ from tool names or arguments, or decide whether a business answer is complete.
 
 ## Typed Declaration
 
-`ToolMetadata` is a closed object with six fields:
+`ToolMetadata` is a closed object. Its original fields are:
 
 - `side_effect`: `unknown`, `none`, `read`, `write`, `execute`, `network`, or
   `external`;
@@ -17,6 +17,22 @@ from tool names or arguments, or decide whether a business answer is complete.
   `preserve` keeps results inline during proactive microcompaction;
 - `capability_tags`: opaque exact-match host labels;
 - `cost_dimensions`: opaque exact-match resource names.
+
+Contract 44.0.0 adds two independent optional declarations. `output_source`
+is one of `system`, `user`, `internal`, or `untrusted`. `output_classification`
+is one of `public`, `internal`, `confidential`, or `restricted`. A missing
+field is omitted from the declaration and explicit null rejects. The strict
+policy result defaults to `untrusted` for an absent source and `internal` for
+an absent classification. A trusted host tool may additionally supply
+`ToolExecutionResult.output_labels` as a `ContentLabels` value. The runtime
+joins it with the declaration and invocation labels during publication.
+This host-side input is excluded from the serialized `ToolExecutionResult`.
+An authenticated result `ContentRef` carries the wire labels. See
+[content trust](content-trust.md).
+
+The closed durable and projected tool metadata for a session without level-5
+activation uses the original fields. This preserves the definition and event
+bytes expected by older workers that can still claim such a session.
 
 `result_retention` is task-neutral. The runtime never infers it from a tool
 name, arguments, response format, or task description. Missing metadata uses
@@ -51,9 +67,10 @@ The result metadata ban on `content`, `output`, `stdout`, `stderr` and
 
 ## Normalization And Limits
 
-A present object fills omitted fields with neutral defaults and rejects fields
-outside the closed set. Tags and cost dimensions are normalized identically in
-both languages:
+A present object fills omitted original fields with neutral defaults and
+rejects fields outside the closed set. The output declarations remain absent
+until supplied. Tags and cost dimensions are normalized identically in both
+languages.
 
 1. Trim U+0009, U+000A, U+000D, and U+0020 from both ends.
 2. Reject an empty value after trimming.
@@ -89,6 +106,11 @@ An omitted declaration does not match metadata denials. A present declaration
 with `side_effect=unknown` can match an explicit denial of `unknown`. Tags and
 cost dimensions remain exact opaque strings; there are no prefixes, wildcards,
 task categories, prices, or inferred units.
+
+An enabled strict session additionally applies the
+[W6a baseline](content-trust.md#baseline-decisions) and retains its decisions.
+These host and executor checks can further restrict a request allowed by the
+baseline.
 
 ## Executor Lifecycle
 

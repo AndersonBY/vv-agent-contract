@@ -55,6 +55,10 @@ Both projections contain identical concatenated system text. Source, metadata,
 and local cache diagnostics are not sent as provider-specific control fields
 unless that provider capability explicitly consumes them.
 
+An enabled [content trust session](content-trust.md#model-facing-rendering)
+applies the same untrusted-text rendering and trusted instruction section
+before either provider projection. The retained source bundle is unchanged.
+
 ## Run Scope And Resume
 
 Time and every other volatile section are resolved once when a new run is

@@ -1,5 +1,12 @@
 # Changelog
 
+## 44.0.0 — draft
+
+S1 feature level 5 adds strict content labels, model endpoint checks, and
+durable baseline decisions and request-bound approvals. Enabled model requests
+can include delimited untrusted text. Earlier S1 sessions retain their recorded
+format and behavior. See [release notes](docs/release-44.0.0.md).
+
 ## 43.0.2 — draft
 
 Add signed W3 recovery exports from the Python producer on SQLite and

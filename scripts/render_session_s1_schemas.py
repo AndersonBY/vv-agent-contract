@@ -986,6 +986,18 @@ def record_schema() -> dict[str, Any]:
             "feature_level": {"const": 4, "type": "integer"},
         }
     )
+    defs["RecordEnvelopeLevel5"] = obj(
+        {
+            **defs["RecordEnvelope"]["properties"],
+            "feature_level": {"const": 5, "type": "integer"},
+        }
+    )
+    defs["SessionRequirementsLevel5Creation"] = obj(
+        {**defs["SessionRequirements"]["properties"], "level": {**POSITIVE, "maximum": 3}}
+    )
+    defs["SessionCreatedPayloadLevel5"] = obj(
+        {**defs["SessionCreatedPayload"]["properties"], "bootstrap": ref("SessionRequirementsLevel5Creation")}
+    )
     compaction = defs["ContextCompactedPayload"]
     defs["ContextCompactedPayloadLevel4"] = obj(
         {**compaction["properties"], "counting_evidence": ref("ContentRef")},
@@ -1022,20 +1034,24 @@ def record_schema() -> dict[str, Any]:
                 ]
             }
         )
-    branches.append(
-        {
-            "allOf": [
-                ref("RecordEnvelopeLevel2"),
-                {
-                    "type": "object",
-                    "properties": {
-                        "kind": {"const": "session_created"},
-                        "payload": ref("SessionCreatedPayloadLevel2"),
+    for envelope, payload in (
+        ("RecordEnvelopeLevel2", "SessionCreatedPayloadLevel2"),
+        ("RecordEnvelopeLevel5", "SessionCreatedPayloadLevel5"),
+    ):
+        branches.append(
+            {
+                "allOf": [
+                    ref(envelope),
+                    {
+                        "type": "object",
+                        "properties": {
+                            "kind": {"const": "session_created"},
+                        "payload": ref(payload),
+                        },
                     },
-                },
-            ]
-        }
-    )
+                ]
+            }
+        )
     for kind, payload_name in (
         ("turn_started", "TurnStartedPayloadLevel3"),
         ("op_planned", "OpPlannedPayloadLevel3"),
@@ -2117,8 +2133,116 @@ def worker_compatibility_schema() -> dict[str, Any]:
     }
 
 
+def content_trust_schema() -> dict[str, Any]:
+    rule_ids = enum(*(f"W6A-{number:02d}" for number in range(1, 8)))
+    classification = content_labels()["properties"]["classification"]
+    side_effect = enum("unknown", "none", "read", "write", "execute", "network", "external")
+    verdict = obj({"rule_id": rule_ids, "effect": enum("allow", "deny", "require_approval")})
+    tool_verdict = obj(
+        {
+            **verdict["properties"],
+            "error_code": enum("tool_metadata_required", "tool_baseline_policy_denied"),
+        },
+        required=("rule_id", "effect"),
+    )
+    tool_case = obj(
+        {
+            "name": TEXT,
+            "kind": enum("tool"),
+            "context": ref("ContentLabels"),
+            "side_effect": nullable(side_effect),
+            "host_allow": {"type": "boolean"},
+            "environment_network": nullable(enum("none", "allowlist", "open")),
+            "expected": tool_verdict,
+        }
+    )
+    model_case = obj(
+        {
+            "name": TEXT,
+            "kind": enum("model"),
+            "context": ref("ContentLabels"),
+            "max_classification": nullable(classification),
+            "region": NULLABLE_TEXT,
+            "allowed_regions": nullable(array(TEXT, unique=True)),
+            "expected": verdict,
+        }
+    )
+    return {
+        "$schema": DRAFT,
+        **obj(
+            {
+                "schema_version": enum("vv-agent.content-trust.v1"),
+                "contract_version": enum("44.0.0"),
+                "feature_level": {"type": "integer", "const": 5},
+                "status": enum("contract-allocation-only"),
+                "provenance": obj(
+                    {
+                        "producer_capture": {"type": "boolean", "const": False},
+                        "capture": enum("none"),
+                        "adoption_evidence": {"type": "boolean", "const": False},
+                    }
+                ),
+                "baseline": obj(
+                    {"version": enum("w6a-v1"), "rules": array(rule_ids, unique=True), "digest": HASH}
+                ),
+                "ingress_defaults": obj(
+                    {
+                        "system_prompt": ref("ContentLabels"),
+                        "user_input": ref("ContentLabels"),
+                        "undeclared_tool_result": ref("ContentLabels"),
+                    }
+                ),
+                "legacy_labels": obj({"stored": ref("ContentLabels"), "effective": ref("ContentLabels")}),
+                "label_vectors": array(
+                    obj({"name": TEXT, "values": array(ref("ContentLabels")), "joined": ref("ContentLabels")})
+                ),
+                "prompt": obj(
+                    {"section_id": enum("w7_untrusted_content"), "instruction": TEXT, "text": S_TEXT, "rendered": TEXT}
+                ),
+                "decision_cases": array({"oneOf": [tool_case, model_case]}),
+                "approval": obj(
+                    {
+                        "default_timeout_seconds": {"type": "integer", "const": 900},
+                        "binding": obj(
+                            {
+                                "tenant_id": TEXT,
+                                "session_id": TEXT,
+                                "turn_id": TEXT,
+                                "operation_id": TEXT,
+                                "attempt": POSITIVE,
+                                "request_id": TEXT,
+                                "request_digest": HASH,
+                                "scope": array(TEXT, unique=True),
+                                "policy_digest": HASH,
+                                "rule_id": rule_ids,
+                                "expires_ms": NONNEGATIVE,
+                            }
+                        ),
+                        "approving_principal": obj(
+                            {"tenant_id": TEXT, "subject_id": TEXT, "subject_kind": enum("user"), "attributes": obj({})}
+                        ),
+                        "received_ms": NONNEGATIVE,
+                        "decision": enum("approve"),
+                        "rejection_cases": array(
+                            enum(
+                                "changed_operation", "changed_attempt", "changed_request_id", "changed_request_digest",
+                                "changed_scope", "changed_policy_digest", "changed_rule_id", "changed_expiry", "expired",
+                                "dispatch_after_expiry",
+                                "different_tenant", "allow_session", "unauthenticated_actor",
+                            ),
+                            unique=True,
+                        ),
+                    }
+                ),
+            }
+        ),
+        "$defs": {"ContentLabels": content_labels()},
+    }
+
+
 def rendered() -> dict[Path, dict[str, Any]]:
     return {
+        FIXTURES / "content_trust.schema.json": content_trust_schema(),
         FIXTURES / "session_record.schema.json": record_schema(),
         FIXTURES / "session_inbox.schema.json": inbox_schema(),
         FIXTURES / "session_storage_envelope.schema.json": storage_envelope_schema(),

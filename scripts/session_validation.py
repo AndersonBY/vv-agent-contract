@@ -363,6 +363,96 @@ def jcs_batch(root: Path, values: list[Any]) -> list[bytes]:
     return [base64.b64decode(item, validate=True) for item in encoded]
 
 
+def trust_case_decision(case: dict[str, Any], classifications: list[str]) -> tuple[int, str]:
+    context = case["context"]
+    classification = classifications.index(context["classification"])
+    if case["kind"] == "model":
+        ceiling, region, allowed = case["max_classification"], case["region"], case["allowed_regions"]
+        if ceiling is None or region is None or classification > classifications.index(ceiling):
+            return 6, "deny"
+        if allowed is not None and region not in allowed:
+            return 6, "deny"
+        return 7, "allow"
+
+    side_effect, network = case["side_effect"], case["environment_network"]
+    tainted = "untrusted" in context["source"]
+    if side_effect is None:
+        return 1, "deny"
+    if side_effect == "unknown":
+        return 2, "deny"
+    if network == "open" and classification >= classifications.index("confidential"):
+        return 3, "deny"
+    if (tainted and side_effect in {"network", "external"}) or (
+        side_effect == "execute" and (network is None or tainted and network != "none")
+    ):
+        return 4, "require_approval"
+    if side_effect in {"external", "network", "execute"} and not case["host_allow"]:
+        return 5, "require_approval"
+    return 7, "allow"
+
+
+def validate_content_trust(root: Path, fixture: dict[str, Any]) -> int:
+    schema = load_json(root / "fixtures/content_trust.schema.json")
+    check_schema_keywords(schema)
+    validate_schema(fixture, schema)
+    properties = schema["$defs"]["ContentLabels"]["properties"]
+    sources = properties["source"]["items"]["enum"]
+    classifications = properties["classification"]["enum"]
+    for value in walk(fixture):
+        if isinstance(value, dict) and value.keys() == {"source", "classification"}:
+            require(value["source"] == sorted(value["source"], key=sources.index), "trust label order")
+
+    for vector in fixture["label_vectors"]:
+        labels = vector["values"]
+        require(bool(labels), f"empty trust join: {vector['name']}")
+        source_set = {source for label in labels for source in label["source"]}
+        expected = {
+            "source": [source for source in sources if source in source_set],
+            "classification": max((label["classification"] for label in labels), key=classifications.index),
+        }
+        require(vector["joined"] == expected, f"incorrect trust join: {vector['name']}")
+    legacy = fixture["legacy_labels"]
+    require(
+        legacy["stored"]["source"] == [] and legacy["effective"] == {**legacy["stored"], "source": ["untrusted"]},
+        "strict observation of legacy labels must preserve classification and add untrusted",
+    )
+
+    baseline, prompt = fixture["baseline"], fixture["prompt"]
+    preimage = {field: baseline[field] for field in ("rules", "version")}
+    baseline_bytes, prompt_bytes = jcs_batch(root, [preimage, prompt["text"]])
+    expected_rules = [f"W6A-{number:02d}" for number in range(1, 8)]
+    require(
+        baseline["rules"] == expected_rules and baseline["digest"] == hashlib.sha256(baseline_bytes).hexdigest(),
+        "W6a baseline rule order or digest mismatch",
+    )
+    quoted = prompt_bytes.decode().replace("<", "\\u003c")
+    require(prompt["rendered"] == f"<untrusted-content>\n{quoted}\n</untrusted-content>", "untrusted prompt rendering")
+    cases = fixture["decision_cases"]
+    require(len(cases) == len({case["name"] for case in cases}), "duplicate baseline decision case")
+    for case in cases:
+        number, effect = trust_case_decision(case, classifications)
+        expected_decision = {"rule_id": expected_rules[number - 1], "effect": effect}
+        if number == 1:
+            expected_decision["error_code"] = "tool_metadata_required"
+        elif number in {2, 3}:
+            expected_decision["error_code"] = "tool_baseline_policy_denied"
+        require(
+            case["expected"] == expected_decision,
+            f"incorrect baseline decision: {case['name']}",
+        )
+    require({case["expected"]["rule_id"] for case in cases} == set(expected_rules), "baseline rule coverage")
+    approval = fixture["approval"]
+    binding = approval["binding"]
+    require(
+        binding["policy_digest"] == baseline["digest"]
+        and binding["rule_id"] == "W6A-04"
+        and approval["received_ms"] < binding["expires_ms"]
+        and approval["approving_principal"]["tenant_id"] == binding["tenant_id"],
+        "example approval does not bind an unexpired mandatory rule and authorized tenant",
+    )
+    return len(cases)
+
+
 def execution_identity_digest(root: Path, value: dict[str, Any]) -> str:
     fact = {
         "domain": EXECUTION_ID_DOMAIN,
@@ -2052,6 +2142,7 @@ def validate_session_fixtures(root: Path) -> dict[str, int]:
     codec = Codec(root, [documents, streams, decoded])
     catalog = documents["session_content_catalog.json"]
     counts = Counter()
+    counts["content_trust_decision_cases"] = validate_content_trust(root, documents["content_trust.json"])
     historical_documents = {
         name
         for name, document in documents.items()

@@ -49,6 +49,11 @@ preserved. No field-name or credential-like-text classification rewrites content
 Platform credentials stay configuration-only. Size limits, authorization, strict
 schemas, digests and fencing remain independent checks.
 
+Enabled S1 level-5 sessions follow [content trust and strict policy](content-trust.md).
+The ledger carries provenance and classification, baseline decisions and their
+applied approvals. Model-facing rendering uses the retained labels and leaves
+the underlying source content intact.
+
 NoToolPolicy is continue/wait_user/finish with precedence per-run, Runner default,
 Agent then framework finish. It observes mechanical tool presence only. Normal
 no-tool completion preserves assistant content, subject to hooks/output validation.

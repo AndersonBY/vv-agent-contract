@@ -654,10 +654,11 @@ class ContractRepositoryTests(unittest.TestCase):
         report = contractctl.validate_contract(ROOT)
         matrix = json.loads((ROOT / "support-matrix.json").read_text(encoding="utf-8"))
 
-        self.assertEqual(report["version"], "43.0.2")
+        self.assertEqual(report["version"], "44.0.0")
         self.assertEqual(report["domains"], 18)
-        self.assertEqual(report["fixture_files"], 83)
-        self.assertEqual(report["manifest_entries"], 82)
+        self.assertEqual(report["fixture_files"], 85)
+        self.assertEqual(report["manifest_entries"], 84)
+        self.assertEqual(report["content_trust_decision_cases"], 17)
         self.assertEqual(report["w3_producer_backends"], 2)
         self.assertEqual(report["counting_producer_modes"], 3)
         self.assertEqual(report["adoption_status"], matrix["status"])
@@ -1866,7 +1867,7 @@ class ContractRepositoryTests(unittest.TestCase):
             (ROOT / "fixtures/tool_metadata.json").read_text(encoding="utf-8")
         )
 
-        self.assertEqual(fixture["schema_version"], "vv-agent.tool-metadata.v3")
+        self.assertEqual(fixture["schema_version"], "vv-agent.tool-metadata.v4")
         metadata = fixture["metadata_contract"]
         self.assertEqual(
             metadata["closed_fields"],
@@ -1877,8 +1878,18 @@ class ContractRepositoryTests(unittest.TestCase):
                 "result_retention",
                 "capability_tags",
                 "cost_dimensions",
+                "output_source",
+                "output_classification",
             ],
         )
+        self.assertEqual(
+            metadata["optional_output_fields"],
+            {
+                "output_source": ["system", "user", "internal", "untrusted"],
+                "output_classification": ["public", "internal", "confidential", "restricted"],
+            },
+        )
+        self.assertTrue(metadata["optional_output_fields"].keys().isdisjoint(metadata["defaults"]))
         self.assertEqual(metadata["defaults"]["result_retention"], "archive")
         self.assertEqual(metadata["result_retention_values"], ["archive", "preserve"])
         self.assertTrue(metadata["result_retention_is_not_inferred"])

@@ -26,7 +26,7 @@ and array elements are not implicitly normalized, trimmed, sorted or deduplicate
 
 | Envelope | Required fields (no other fields) |
 | --- | --- |
-| Record | `schema_version:string const "S1"`, `feature_level:integer 1\|2\|3\|4`, `record_id:T`, `kind:record enum`, `session_id:T`, `turn_id:T\|null`, `operation_id:T\|null`, `attempt:P\|null`, `payload` closed by kind |
+| Record | `schema_version:string const "S1"`, `feature_level:integer 1\|2\|3\|4\|5`, `record_id:T`, `kind:record enum`, `session_id:T`, `turn_id:T\|null`, `operation_id:T\|null`, `attempt:P\|null`, `payload` closed by kind |
 | InboxItem | `schema_version:string const "S1"`, `feature_level:integer 1\|2\|3`, `actor:Principal`, `admission_proof:proof\|null`, `input_id:T`, `kind:inbox enum`, `target_turn_id:T\|null`, `generation:N\|null`, `available_ms:N`, optional `requirements:SessionRequirements`, `payload:J` selected by kind |
 
 The logical record has no top-level sequence, receiving time, record digest, chain
@@ -49,6 +49,11 @@ value.
 Level 4 is allocated only for `context_compacted` with its required
 `counting_evidence` reference. The reference is absent at level 1 and forbidden
 on every other shape. No level-4 inbox kind is allocated.
+Level 5 is allocated only for `session_created` with `bootstrap` and enables
+[content trust and strict policy](content-trust.md#activation-and-durable-format).
+No level-5 inbox kind is allocated. Other records keep their existing envelope
+levels even in an enabled session. A reader or worker below level 5 rejects
+the enabled session at its format floor before decoding bodies for its work.
 When a level-1 `user` or `follow_up` input activates in a level-2 session, its
 bytes remain level 1 and the session's trusted `bootstrap` supplies that input's
 pre-admission routing bound; the absent field MUST NOT be interpreted as a
@@ -73,7 +78,7 @@ require a turn except `input_applied` and `usage_observed`, which permit null.
 
 | Kind | Closed payload fields |
 | --- | --- |
-| `session_created` | `principal:Principal`, `workspace:C`, `parent_session_id:T\|null`, `parent_operation_id:T\|null`, `attributes:C`; level 2 also requires `bootstrap:SessionRequirements` |
+| `session_created` | `principal:Principal`, `workspace:C`, `parent_session_id:T\|null`, `parent_operation_id:T\|null`, `attributes:C`; levels 2 and 5 also require `bootstrap:SessionRequirements` |
 | `turn_started` | `input_ids:[T]`, `definition:C`, `definition_digest:H`, `handler_version:T`, `budget:C`, `binding:T\|null`, `generation:N`, `policy_digest:H\|null`, `requirements:SessionRequirements`, `tokenizer_binding:TokenizerBinding\|null`, `environment:EnvironmentBinding\|null`; level 3 requires non-null `ExecutionEnvironmentBinding` |
 | `input_applied` | `input:InboxItem`, `input_digest:H`, `input_proof:InputProof\|null`, `disposition:applied/rejected/noop/queued`, `reason:C\|null`, `target_operation_id:T\|null`, `target_wait_id:T\|null`, `position:T`, optional `model_binding:C` |
 | `op_planned` | `op_kind:model/tool/interaction`, `purpose:primary/compaction/session_memory/output_repair\|null`, `request:C`, `request_digest:H`, `context_version:T`, `dependencies:[T]`, `tool:C\|null`, `idempotency_key:T\|null`, `budget_admission:C`, `not_before_ms:N\|null`, `provider_binding:T\|null`, `consumed_unknowns:[ResultId]`, `policy_decision:PolicyDecision\|null`; level 3 requires `op_kind=tool`, `execution_identity:ExecutionIdentity` and `command_digest:H` |
@@ -284,6 +289,8 @@ owning session tenant. A single-tenant host uses `tenant_id="default"` explicitl
 `ContentRef` is closed `{content_id:T,mac:H,size:N,key_id:T,labels:ContentLabels}`.
 `ContentLabels` is closed `{source:[system|user|internal|untrusted],classification:public|internal|confidential|restricted}`. Source order is the listed enum order, duplicates reject, and the inactive P2 default is `source=[]`,
 `classification="internal"`. ContentRef is not a path, URL or plaintext digest.
+Level-5 sessions use the same fields and encodings with the
+[content trust propagation rules](content-trust.md#labels-and-propagation).
 
 `InboxAdmissionProof` is null in explicit unsigned local mode or the closed
 `{admission_key_id:T,admission_signature:S,admission_signed_ms:N}` object.
@@ -373,6 +380,10 @@ as specified above.
 `PolicyDecision` is null or `{policy_digest:H,rule_id:T,effect:allow|deny|require_approval}`
 at operation plan, preparation and completion. `approval_answer` may carry
 `policy_digest`, `rule_id` and `expires_ms`; approval scope and prose remain C.
+For governed operations, `turn_started.policy_digest` identifies the baseline
+version, and operation decisions and approval bindings obey the
+[strict policy ledger rules](content-trust.md#baseline-decisions). This uses
+the allocated decision and approval fields in their existing encodings.
 `UsageCounts` is the optional closed `{tokens:TokenCounts|null,budget:BudgetCounts|null}`
 projection. It contains numeric/enumerated accounting and C unit/currency refs;
 the raw upstream usage remains authoritative C. No missing metric is filled with
@@ -544,6 +555,10 @@ being ready to route yet. A level-2 creation or input therefore keeps
 requirements level is 1. A level-1-only session keeps the unchanged level-1 default.
 The level-4 allocation also retains the admitted level-4 turn contribution
 described in [retained counting evidence](#retained-compaction-counting-evidence).
+An enabled level-5 creation keeps the format floor at 5. A worker must
+validate the separately routed nested requirements, including level 3 for W3,
+before dispatch. Strict policy with level-4 retained tokenizer counting is
+outside this allocation and rejects before admission.
 This is the same single cache column: there is no second format-floor column, DDL,
 decoder or persisted active/next state.
 
