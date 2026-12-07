@@ -116,13 +116,26 @@ jobs:
             contract/scripts/historical-reader.requirements.txt
 
       - name: Install native test tools
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client ripgrep
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=(postgresql-client ripgrep)
+          if [[ -f contract/fixtures/gateway_w5.schema.json ]]; then
+            packages+=(redis-server redis-tools)
+          fi
+          sudo apt-get update
+          sudo apt-get install -y "${packages[@]}"
 
       - name: Run local-equivalent conformance gate
         env:
           PGPORT: ${{ job.services.postgres.ports['5432'] }}
           VV_AGENT_TEST_POSTGRES_DSN: postgresql://vv_agent:vv_agent_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vv_agent_test
         run: |
+          set -euo pipefail
+          gateway_args=()
+          if [[ -f contract/fixtures/gateway_w5.schema.json ]]; then
+            gateway_args+=(--w5-evidence-dir "${{ github.workspace }}/gateway-w5-evidence")
+          fi
           python contract/scripts/cross_repository_conformance.py \
             --ci \
             --contract-root contract \
@@ -130,7 +143,16 @@ jobs:
             --contract-sha "${{ inputs.contract_sha }}" \
             --python-sha "${{ inputs.python_sha }}" \
             --postgres-dsn "$VV_AGENT_TEST_POSTGRES_DSN" \
-            --expected-plan-sha "${{ inputs.preflight_plan_sha }}"
+            --expected-plan-sha "${{ inputs.preflight_plan_sha }}" \
+            "${gateway_args[@]}"
+
+      - name: Upload W5 runtime evidence
+        if: always() && hashFiles('gateway-w5-evidence/gateway-w5.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gateway-w5-evidence
+          path: gateway-w5-evidence/
+          if-no-files-found: error
 
       - name: Record evidence
         if: always()

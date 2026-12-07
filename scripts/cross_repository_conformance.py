@@ -13,15 +13,19 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
+from xml.etree import ElementTree
 
 
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -40,6 +44,17 @@ TIMED_PYTEST = [
 HISTORICAL_READER_VERSION = "0.36.0"
 PYTEST_SHARDS = 4
 PROCESS_TERMINATION_GRACE_SECONDS = 2.0
+W5_PROJECT = Path("typescript/gateway-client")
+W5_SCHEMA = "gateway_w5.schema.json"
+W5_VECTORS = "gateway_w5.json"
+W5_REDIS_URL = "VV_AGENT_TEST_REDIS_URL"
+W5_NODE_PROJECT = "VV_AGENT_TEST_GATEWAY_NODE_PROJECT"
+W5_REDIS_NODE = "tests/gateway/test_bus.py::test_optional_redis_bus_uses_real_pubsub"
+W5_TOPOLOGY_NODES = {
+    f"tests/gateway/test_distributed_gateway.py::test_distributed_gateway_reconnect_and_worker_takeover[{transport}]": transport
+    for transport in ("websocket", "sse")
+}
+W5_REQUIRED_NODES = {W5_REDIS_NODE, *W5_TOPOLOGY_NODES}
 SERIAL_FILES = (
     "tests/session/test_admission_heartbeat.py",
     "tests/session/test_capacity.py",
@@ -165,6 +180,9 @@ def conformance_env(*, postgres_dsn: str | None = None) -> dict[str, str]:
         "PGUSER",
         "PGPASSWORD",
         "PGDATABASE",
+        W5_REDIS_URL,
+        W5_NODE_PROJECT,
+        "REDISCLI_AUTH",
     ):
         env.pop(name, None)
     env.update(
@@ -189,6 +207,15 @@ def verify_node22(*, cwd: Path, env: dict[str, str]) -> None:
     match = re.fullmatch(r"v(\d+)(?:\.\d+){0,2}", version)
     if match is None or match.group(1) != "22":
         raise GateError(f"Node.js version is {version!r}, expected major version 22")
+
+
+def has_w5_fixtures(contract_root: Path) -> bool:
+    fixtures = contract_root / "fixtures"
+    schema = (fixtures / W5_SCHEMA).is_file()
+    vectors = (fixtures / W5_VECTORS).is_file()
+    if schema != vectors:
+        raise GateError("the canonical W5 schema and vectors must both be present")
+    return schema
 
 
 def verify_python(command: list[str], *, cwd: Path, env: dict[str, str], label: str) -> None:
@@ -401,7 +428,10 @@ def python_preflight(
         env=env,
         label="verify published contract artifact",
     )
-    run(["uv", "sync", "--locked", "--dev", "--extra", "s3"], cwd=python_root, env=env, label="install locked Python gate dependencies")
+    sync = ["uv", "sync", "--locked", "--dev", "--extra", "s3"]
+    if has_w5_fixtures(contract_root):
+        sync.extend(["--extra", "gateway", "--extra", "postgres", "--extra", "gateway-redis"])
+    run(sync, cwd=python_root, env=env, label="install locked Python gate dependencies")
     verify_python(
         ["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python"],
         cwd=python_root,
@@ -577,8 +607,123 @@ def stop_process_groups(processes: list[subprocess.Popen[str]]) -> None:
         process.wait(timeout=PROCESS_TERMINATION_GRACE_SECONDS)
 
 
+def prepare_w5_client(contract_root: Path, python_root: Path, scratch: Path, env: dict[str, str]) -> dict[str, object]:
+    require_command("npm")
+    project = scratch / W5_PROJECT
+    shutil.copytree(python_root / W5_PROJECT, project, ignore=shutil.ignore_patterns("dist", "node_modules", "generated"))
+    generator = scratch / "scripts/generate_gateway_client.py"
+    generator.parent.mkdir()
+    shutil.copyfile(python_root / "scripts" / generator.name, generator)
+    command = ["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python", str(generator)]
+    lock = json.loads((python_root / "contract.lock.json").read_text(encoding="utf-8"))
+    snapshot = python_root / lock["snapshot_path"] / W5_SCHEMA
+    canonical = contract_root / "fixtures" / W5_SCHEMA
+    run([*command, "--schema", str(snapshot)], cwd=python_root, env=env, label="generate W5 client from the locked snapshot")
+    run([*command, "--schema", str(canonical), "--check"], cwd=python_root, env=env, label="verify generated W5 bytes against the canonical fixtures")
+    package_lock = project / "package-lock.json"
+    lock_digest = hashlib.sha256(package_lock.read_bytes()).hexdigest()
+    run(["npm", "ci", "--no-audit", "--no-fund"], cwd=project, env=env, label="install locked W5 client dependencies")
+    run(["npm", "test"], cwd=project, env=env, label="build and test the W5 Node client")
+    if hashlib.sha256(package_lock.read_bytes()).hexdigest() != lock_digest or not (project / "dist/index.js").is_file():
+        raise GateError("the W5 client build changed its package lock or did not produce dist/index.js")
+    env[W5_NODE_PROJECT] = str(project)
+    return {
+        "node_version": output(["node", "--version"], cwd=project, env=env, label="record W5 Node.js version").strip(),
+        "package_lock_sha256": lock_digest,
+        "fixture_manifest_sha256": lock["fixture_manifest_sha256"],
+        "canonical_fixture_sha256": {name: hashlib.sha256((canonical.parent / name).read_bytes()).hexdigest() for name in (W5_SCHEMA, W5_VECTORS)},
+    }
+
+
+@contextmanager
+def local_w5_redis(scratch: Path, env: dict[str, str], evidence: dict[str, object]):
+    require_command("redis-server")
+    require_command("redis-cli")
+    evidence["version"] = output(["redis-server", "--version"], cwd=scratch, env=env, label="record W5 Redis version").strip()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    password = secrets.token_hex(32)
+    config = scratch / "redis.conf"
+    config.write_text(
+        f'bind 127.0.0.1\nport {port}\nprotected-mode yes\nrequirepass {password}\nsave ""\nappendonly no\n', encoding="ascii",
+    )
+    process = subprocess.Popen(
+        ["redis-server", str(config)], cwd=scratch, env=env, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    try:
+        def ping(client_env: dict[str, str]) -> str:
+            try:
+                return subprocess.run(
+                    ["redis-cli", "--raw", "-h", "127.0.0.1", "-p", str(port), "PING"],
+                    env=client_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3,
+                ).stdout.strip()
+            except subprocess.TimeoutExpired:
+                return ""
+
+        deadline = time.monotonic() + 15
+        while process.poll() is None and time.monotonic() < deadline:
+            if ping({**env, "REDISCLI_AUTH": password}) == "PONG":
+                break
+            time.sleep(0.1)
+        else:
+            raise GateError("W5 Redis did not become ready over authenticated loopback TCP")
+        if "NOAUTH" not in ping(env):
+            raise GateError("W5 Redis did not reject an unauthenticated TCP request")
+        evidence.update(authenticated_ping=True, unauthenticated_denied=True)
+        env[W5_REDIS_URL] = f"redis://:{password}@127.0.0.1:{port}/0"
+        yield password
+    finally:
+        env.pop(W5_REDIS_URL, None)
+        stop_process_groups([process])
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            evidence["listener_closed"] = probe.connect_ex(("127.0.0.1", port)) != 0
+        if not evidence["listener_closed"]:
+            raise GateError("W5 Redis TCP port is still listening after cleanup")
+
+
+def verify_w5_collection(plan: dict[str, object]) -> None:
+    nodes = plan["node_ids"]
+    assert isinstance(nodes, list)
+    missing = W5_REQUIRED_NODES.difference(nodes)
+    if missing:
+        raise GateError("W5 required pytest nodes were not collected: " + ", ".join(sorted(missing)))
+
+
+def w5_results(reports: Path) -> dict[str, object]:
+    cases = {}
+    for report in sorted(reports.glob("pytest-shard-*.xml")):
+        try:
+            cases_in_report = ElementTree.parse(report).iter("testcase")
+        except ElementTree.ParseError as exc:
+            raise GateError(f"invalid W5 JUnit report {report.name}") from exc
+        for case in cases_in_report:
+            node = f"{case.get('file')}::{case.get('name')}"
+            if node not in W5_REQUIRED_NODES:
+                continue
+            if node in cases or any(case.find(outcome) is not None for outcome in ("skipped", "failure", "error")):
+                raise GateError(f"W5 required pytest node did not pass exactly once: {node}")
+            case_evidence: dict[str, object] = {"junit": report.name, "status": "passed"}
+            if node in W5_TOPOLOGY_NODES:
+                values = case.findall("properties/property[@name='gateway_topology']")
+                try:
+                    topology = json.loads(values[0].get("value", "")) if len(values) == 1 else None
+                except ValueError as exc:
+                    raise GateError(f"invalid W5 topology evidence: {node}") from exc
+                if not isinstance(topology, dict) or topology.get("transport") != W5_TOPOLOGY_NODES[node]:
+                    raise GateError(f"missing W5 topology evidence: {node}")
+                case_evidence["gateway_topology"] = topology
+            cases[node] = case_evidence
+    if missing := W5_REQUIRED_NODES.difference(cases):
+        raise GateError("W5 JUnit did not record required passes: " + ", ".join(sorted(missing)))
+    return cases
+
+
 def run_parallel_shards(
-    python_root: Path, env: dict[str, str], plan: dict[str, object], log_root: Path, *, test_failures: list[str] | None = None
+    python_root: Path, env: dict[str, str], plan: dict[str, object], log_root: Path, *,
+    test_failures: list[str] | None = None, w5_reports: Path | None = None,
 ) -> None:
     assignments = plan["assignments"]
     assert isinstance(assignments, list)
@@ -586,21 +731,35 @@ def run_parallel_shards(
     processes: dict[int, tuple[subprocess.Popen[str], Path]] = {}
     # Keep the full pytest output in the shard log and forward failures to the runner's stderr.
     diagnostics_fd = os.dup(2)
-    shard_env = {**env, "VV_AGENT_CONFORMANCE_DIAGNOSTICS_FD": str(diagnostics_fd)}
+    redis_url = env.get(W5_REDIS_URL)
+    redis_password = urlparse(redis_url).password if redis_url else None
+    redis_log = None
     try:
         for shard, nodes in enumerate(assignments):
             assert isinstance(nodes, list)
+            shard_command = [*command, *nodes]
+            if w5_reports is not None and W5_REQUIRED_NODES.intersection(nodes):
+                shard_command.extend(["-o", "junit_family=legacy", "--junitxml", str(w5_reports / f"pytest-shard-{shard}.xml")])
             log_path = log_root / f"pytest-shard-{shard}.log"
+            shard_env = {**env, "VV_AGENT_CONFORMANCE_DIAGNOSTICS_FD": str(diagnostics_fd)}
+            pass_fds = (diagnostics_fd,)
+            if w5_reports is not None and W5_REDIS_NODE in nodes:
+                # Filter the Redis shard's failure output before forwarding it.
+                redis_log = log_path
+                shard_env.pop("VV_AGENT_CONFORMANCE_DIAGNOSTICS_FD")
+                pass_fds = ()
+            else:
+                shard_env.pop(W5_REDIS_URL, None)
             with log_path.open("w") as handle:
                 process = subprocess.Popen(
-                    [*command, *nodes],
+                    shard_command,
                     cwd=python_root,
                     env=shard_env,
                     stdout=handle,
                     stderr=subprocess.STDOUT,
                     text=True,
                     start_new_session=True,
-                    pass_fds=(diagnostics_fd,),
+                    pass_fds=pass_fds,
                 )
                 processes[shard] = (process, log_path)
             log(f"started pytest shard {shard} with {len(nodes)} test nodes")
@@ -610,7 +769,10 @@ def run_parallel_shards(
                 if status is None:
                     continue
                 if status:
-                    print(log_path.read_text()[-12000:], file=sys.stderr)
+                    details = log_path.read_text(errors="replace")
+                    if redis_password and log_path == redis_log:
+                        details = details.replace(redis_password, "[redacted]")
+                    print(details[-12000:], file=sys.stderr)
                     check_exit_code(status, f"pytest shard {shard}", test_failures=test_failures)
                 stop_process_groups([process])
                 del processes[shard]
@@ -618,7 +780,40 @@ def run_parallel_shards(
                 time.sleep(0.25)
     finally:
         os.close(diagnostics_fd)
-        stop_process_groups([process for process, _ in processes.values()])
+        try:
+            stop_process_groups([process for process, _ in processes.values()])
+        finally:
+            if redis_password and redis_log is not None and redis_log.is_file():
+                data = redis_log.read_bytes()
+                redis_log.write_bytes(data.replace(redis_password.encode("ascii"), b"[redacted]"))
+
+
+def run_w5_shards(
+    contract_root: Path, python_root: Path, env: dict[str, str], plan: dict[str, object], log_root: Path,
+    evidence_dir: Path, receipt: dict[str, object], *, test_failures: list[str] | None = None,
+) -> None:
+    evidence_dir.mkdir(parents=True)
+    redis_evidence: dict[str, object] = {}
+    receipt["redis"] = redis_evidence
+    receipt["status"] = "failed"
+    env = env.copy()
+    try:
+        with tempfile.TemporaryDirectory(prefix="vv-agent-gateway-") as directory:
+            scratch = Path(directory)
+            reports = scratch / "reports"
+            reports.mkdir()
+            receipt["client"] = prepare_w5_client(contract_root, python_root, scratch, env)
+            with local_w5_redis(scratch, env, redis_evidence) as password:
+                try:
+                    run_parallel_shards(python_root, env, plan, log_root, test_failures=test_failures, w5_reports=reports)
+                finally:
+                    for report in reports.glob("pytest-shard-*.xml"):
+                        data = report.read_bytes().replace(password.encode("ascii"), b"[redacted]")
+                        (evidence_dir / report.name).write_bytes(data)
+            receipt["nodes"] = w5_results(evidence_dir)
+        receipt["status"] = "passed"
+    finally:
+        (evidence_dir / "gateway-w5.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def run_serial_gates(
@@ -740,6 +935,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--allow-dirty", action="store_true", help="debug-only escape hatch; cannot trigger CI")
     parser.add_argument("--plan-file", type=Path)
     parser.add_argument("--expected-plan-sha")
+    parser.add_argument("--w5-evidence-dir", type=Path, help="new output directory for W5 JUnit and the runtime receipt")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--trigger-ci", action="store_true")
     parser.add_argument("--github-repo", default="AndersonBY/vv-agent-contract")
@@ -760,6 +956,8 @@ def main() -> int:
         raise GateError("--ci cannot trigger another conformance workflow")
     if args.trigger_ci and args.allow_dirty:
         raise GateError("--trigger-ci requires clean Contract and Python worktrees")
+    if args.trigger_ci and args.plan_only:
+        raise GateError("--trigger-ci requires a complete local gate run")
     if args.record_verified and args.github_ref != "main":
         raise GateError("--record-verified requires --github-ref main")
     if args.ci and args.expected_plan_sha is None:
@@ -803,6 +1001,9 @@ def main() -> int:
         python_preflight(contract_root, python_root, artifact, env, python312)
         historical_root = env.pop("_VV_AGENT_HISTORICAL_ROOT", None)
         plan = test_plan(python_root, env)
+        w5 = has_w5_fixtures(contract_root)
+        if w5:
+            verify_w5_collection(plan)
         digest = plan_digest(plan)
         log(f"pytest plan digest: {digest}")
         if args.expected_plan_sha is not None and digest != args.expected_plan_sha:
@@ -815,7 +1016,12 @@ def main() -> int:
         test_failures: list[str] | None = None if args.ci else []
         run_remaining_gates(python_root, env, ci=args.ci, test_failures=test_failures)
         run_serial_gates(python_root, env, plan, test_failures=test_failures)
-        run_parallel_shards(python_root, env, plan, log_root, test_failures=test_failures)
+        if w5:
+            evidence_dir = args.w5_evidence_dir or log_root / "gateway-w5"
+            receipt = {"contract_sha": args.contract_sha, "python_sha": args.python_sha, "pytest_plan_sha": digest}
+            run_w5_shards(contract_root, python_root, env, plan, log_root, evidence_dir, receipt, test_failures=test_failures)
+        else:
+            run_parallel_shards(python_root, env, plan, log_root, test_failures=test_failures)
         if test_failures:
             raise GateError("local pytest failures:\n" + "\n".join(test_failures))
         write_summary(contract_root, args.contract_sha, args.python_sha, digest, plan)

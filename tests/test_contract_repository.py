@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -196,8 +197,56 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertIn('smoke_env["VV_AGENT_SIM_WORKERS"] = "20"', runner)
         self.assertIn('"run", "--no-sync"', runner)
         self.assertIn("--shm-size=1g", workflow)
-        # Python has no Redis store or Redis tests after the session-kernel cut-over.
-        self.assertNotIn("redis", workflow.lower())
+        self.assertIn("if [[ -f contract/fixtures/gateway_w5.schema.json ]]; then", workflow)
+        self.assertIn("packages+=(redis-server redis-tools)", workflow)
+        self.assertIn("--w5-evidence-dir", workflow)
+        self.assertIn("gateway-w5-evidence/gateway-w5.json", workflow)
+
+    def test_gateway_gate_requires_canonical_allocation_and_collected_nodes(self) -> None:
+        runner = cross_repository_conformance
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixtures = root / "fixtures"
+            fixtures.mkdir()
+            self.assertFalse(runner.has_w5_fixtures(root))
+            (fixtures / runner.W5_SCHEMA).touch()
+            with self.assertRaisesRegex(runner.GateError, "must both be present"):
+                runner.has_w5_fixtures(root)
+            (fixtures / runner.W5_VECTORS).touch()
+            self.assertTrue(runner.has_w5_fixtures(root))
+        runner.verify_w5_collection({"node_ids": list(runner.W5_REQUIRED_NODES)})
+        with self.assertRaisesRegex(runner.GateError, "were not collected"):
+            runner.verify_w5_collection({"node_ids": list(runner.W5_TOPOLOGY_NODES)})
+
+    def test_gateway_gate_requires_unskipped_junit_and_topology_evidence(self) -> None:
+        runner = cross_repository_conformance
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory)
+            for invalid in (None, "skipped", "missing", "duplicate", "transport"):
+                with self.subTest(invalid=invalid):
+                    suite = ElementTree.Element("testsuite")
+                    for node in sorted(runner.W5_REQUIRED_NODES):
+                        file, name = node.split("::")
+                        if node == runner.W5_REDIS_NODE and invalid == "missing":
+                            continue
+                        case = ElementTree.SubElement(suite, "testcase", file=file, name=name)
+                        if node == runner.W5_REDIS_NODE:
+                            if invalid == "skipped":
+                                ElementTree.SubElement(case, "skipped")
+                            elif invalid == "duplicate":
+                                ElementTree.SubElement(suite, "testcase", file=file, name=name)
+                        else:
+                            properties = ElementTree.SubElement(case, "properties")
+                            transport = "wrong" if invalid == "transport" else runner.W5_TOPOLOGY_NODES[node]
+                            ElementTree.SubElement(
+                                properties, "property", name="gateway_topology", value=json.dumps({"transport": transport}),
+                            )
+                    ElementTree.ElementTree(suite).write(reports / "pytest-shard-0.xml")
+                    if invalid is None:
+                        self.assertEqual(set(runner.w5_results(reports)), runner.W5_REQUIRED_NODES)
+                    else:
+                        with self.assertRaises(runner.GateError):
+                            runner.w5_results(reports)
 
     def test_smoke_timing_keeps_the_local_threshold_and_remote_coverage(self) -> None:
         runner = cross_repository_conformance
@@ -265,7 +314,7 @@ class ContractRepositoryTests(unittest.TestCase):
 
     def test_gate_order_is_shared_with_actions_after_preflight(self) -> None:
         runner = cross_repository_conformance
-        plan = {"node_ids": ["tests/test_gate.py::test_case"]}
+        plan = {"node_ids": sorted(runner.W5_REQUIRED_NODES)}
         argv = [
             "conformance", "--python-root", str(ROOT),
             "--contract-sha", "a" * 40, "--python-sha", "b" * 40,
@@ -273,7 +322,7 @@ class ContractRepositoryTests(unittest.TestCase):
             "--expected-plan-sha", runner.plan_digest(plan),
         ]
         mkdtemp = tempfile.mkdtemp
-        for flags in ([], ["--ci"], ["--plan-only"], ["--trigger-ci"]):
+        for flags, w5 in (([], False), (["--ci"], True), (["--plan-only"], True), (["--trigger-ci"], False)):
             steps = mock.Mock()
             steps.collect.return_value = plan
             with (
@@ -281,6 +330,7 @@ class ContractRepositoryTests(unittest.TestCase):
                 tempfile.TemporaryDirectory() as directory,
                 mock.patch.object(sys, "argv", [*argv, *flags]),
                 mock.patch.object(tempfile, "mkdtemp", side_effect=lambda **kw: mkdtemp(dir=directory, **kw)),
+                mock.patch.object(runner, "has_w5_fixtures", return_value=w5),
                 mock.patch.multiple(
                     runner,
                     check_revision=mock.DEFAULT,
@@ -297,6 +347,7 @@ class ContractRepositoryTests(unittest.TestCase):
                     run_remaining_gates=steps.smoke_and_install,
                     run_serial_gates=steps.serial,
                     run_parallel_shards=steps.parallel,
+                    run_w5_shards=steps.w5,
                     write_summary=steps.summary,
                     log=mock.DEFAULT,
                 ),
@@ -315,7 +366,7 @@ class ContractRepositoryTests(unittest.TestCase):
                 self.assertEqual(runner.main(), 0)
                 expected = ["contract", "python", "collect"]
                 if "--plan-only" not in flags:
-                    expected.extend(["smoke_and_install", "serial", "parallel", "summary"])
+                    expected.extend(["smoke_and_install", "serial", "w5" if w5 else "parallel", "summary"])
                     self.assertEqual(steps.serial.call_args.kwargs, {"test_failures": None if "--ci" in flags else []})
                 self.assertEqual([call[0] for call in steps.mock_calls], expected)
 
@@ -357,6 +408,40 @@ class ContractRepositoryTests(unittest.TestCase):
                 self.assertCountEqual(failures, ["pytest shard 0 failed with exit code 1", "pytest shard 2 failed with exit code 1"])
                 with self.assertRaisesRegex(runner.GateError, "exit code 2"):
                     runner.run_parallel_shards(root, {}, {"assignments": [["raise SystemExit(2)"]]}, root, test_failures=failures)
+
+    def test_gateway_shards_keep_plan_order_and_scope_redis_credentials(self) -> None:
+        runner = cross_repository_conformance
+        topology_node = next(iter(runner.W5_TOPOLOGY_NODES))
+        plan = {"assignments": [[topology_node], [runner.W5_REDIS_NODE], ["ordinary"]]}
+        password = "fixture-password"
+        env = {runner.W5_REDIS_URL: f"redis://:{password}@127.0.0.1:23456/0", runner.W5_NODE_PROJECT: "/built"}
+
+        def launch(command, *, stdout, **_kwargs):
+            if runner.W5_REDIS_NODE in command:
+                stdout.write(password)
+            return mock.Mock(poll=mock.Mock(return_value=0))
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(subprocess, "Popen", side_effect=launch) as popen,
+            mock.patch.object(runner, "stop_process_groups"),
+        ):
+            root = Path(directory)
+            runner.run_parallel_shards(root, env, plan, root, w5_reports=root)
+            topology, redis, ordinary = popen.call_args_list
+            for index, (call, nodes) in enumerate(zip(popen.call_args_list, plan["assignments"], strict=True)):
+                command = call.args[0]
+                self.assertEqual(command[:len(runner.TIMED_PYTEST) + 2], [*runner.TIMED_PYTEST, "-x", *nodes])
+                if index < 2:
+                    self.assertEqual(command[-4:], ["-o", "junit_family=legacy", "--junitxml", str(root / f"pytest-shard-{index}.xml")])
+                else:
+                    self.assertNotIn("--junitxml", command)
+            self.assertEqual(topology.kwargs["env"][runner.W5_NODE_PROJECT], "/built")
+            self.assertNotIn(runner.W5_REDIS_URL, topology.kwargs["env"])
+            self.assertNotIn(runner.W5_REDIS_URL, ordinary.kwargs["env"])
+            self.assertEqual(redis.kwargs["env"][runner.W5_REDIS_URL], env[runner.W5_REDIS_URL])
+            self.assertEqual(redis.kwargs["pass_fds"], ())
+            self.assertEqual((root / "pytest-shard-1.log").read_text(), "[redacted]")
 
     def test_install_matrix_uses_the_selected_checkout_lock(self) -> None:
         env = {"UV_NO_SOURCES": "1"}
@@ -492,6 +577,9 @@ class ContractRepositoryTests(unittest.TestCase):
                 "TIKTOKEN_CACHE_DIR": "",
                 "PGPORT": "5432",
                 "VV_AGENT_TEST_POSTGRES_DSN": "postgresql://stale",
+                "VV_AGENT_TEST_REDIS_URL": "redis://stale",
+                "VV_AGENT_TEST_GATEWAY_NODE_PROJECT": "/stale",
+                "REDISCLI_AUTH": "stale",
             },
             clear=False,
         ):
@@ -503,6 +591,9 @@ class ContractRepositoryTests(unittest.TestCase):
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
             "PGPORT",
             "VV_AGENT_TEST_POSTGRES_DSN",
+            "VV_AGENT_TEST_REDIS_URL",
+            "VV_AGENT_TEST_GATEWAY_NODE_PROJECT",
+            "REDISCLI_AUTH",
         ):
             self.assertNotIn(name, env)
         self.assertEqual(env["CI"], "true")
@@ -540,6 +631,10 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertEqual(type_command.args[0][-2:], ["ty", "check"])
         self.assertNotIn("PYTHONPATH", type_command.kwargs["env"])
         self.assertEqual(env["PYTHONPATH"], str(ROOT))
+        self.assertIn(
+            ["uv", "sync", "--locked", "--dev", "--extra", "s3", "--extra", "gateway", "--extra", "postgres", "--extra", "gateway-redis"],
+            commands,
+        )
         self.assertIn(
             [
                 "uv", "pip", "sync", "--python", env["VV_AGENT_0360_PYTHON"],
