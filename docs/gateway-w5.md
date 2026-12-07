@@ -26,6 +26,14 @@ fails the request without acceptance. A reconnect establishes a fresh connection
 on any gateway and restores its subscriptions. No client or load-balancer
 affinity is required.
 
+Gateways check an exact allowlist for every supplied browser Origin on
+WebSocket, SSE GET and message POST. The default allowlist is empty.
+Requests without Origin still authenticate. The host serves cross-origin
+HTTP preflight and response headers with the same allowed origins. Browser
+WebSockets can authenticate with secure same-origin cookies. HTTP/SSE can
+authenticate with a Bearer header on both GET and POST. Keep credentials out
+of URLs and serve authenticated traffic over TLS.
+
 Every read, write, subscription, outgoing delta and RPC path applies the
 authenticated tenant and per-thread authorization. Missing threads and threads
 in another tenant return the same thread-not-found result. The outer control
