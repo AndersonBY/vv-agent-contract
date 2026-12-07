@@ -34,6 +34,9 @@ engine. Public names and behavior are in `public_api.json`; store constructor an
 transaction signatures are implementation-local. Importing the SDK cannot require
 optional PostgreSQL client dependencies.
 
+The [W5 gateway](gateway-w5.md) adds authenticated network transport, bounded
+durable replay and best-effort assistant deltas to the App Server domain.
+
 ## Tools, content and completion
 
 The built-in manifest has 15 direct tools. ToolExposure is direct/hidden. Names,

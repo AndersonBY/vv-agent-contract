@@ -350,3 +350,12 @@ The public API inventory adds an optional keyword-only approval actor and six
 fields on existing SDK types. These additive host capabilities use the strict
 policy and S1 level-5 rules introduced in 44.0.0. See the
 [release notes](release-44.1.0.md).
+
+## 44.2.0 network gateway
+
+The [W5 gateway](gateway-w5.md) adds an optional network capability with its
+own closed transport envelope. It embeds the existing App Server v5 JSON-RPC
+and RunEvent v6 shapes and uses the existing S1 storage and feature levels.
+The independent envelope and new endpoints are a minor capability addition.
+Changing the existing closed RPC shape or its local behavior requires a separate
+contract decision. See the [release notes](release-44.2.0.md).

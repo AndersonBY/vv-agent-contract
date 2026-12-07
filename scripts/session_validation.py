@@ -2123,6 +2123,38 @@ def validate_w3_producer_capture(root: Path, capture: dict[str, Any]) -> int:
     return len(exports)
 
 
+def validate_gateway_w5(fixture: dict[str, Any], schema: dict[str, Any]) -> int:
+    check_schema_keywords(schema)
+    require(
+        fixture["schema_version"] == "vv-agent.gateway-w5-vectors.v1"
+        and fixture["contract_version"] == "44.2.0"
+        and fixture["status"] == "contract-allocation-only"
+        and fixture["provenance"]
+        == {"producer_capture": False, "adoption_evidence": False},
+        "W5 allocation provenance",
+    )
+
+    def validate_frame(frame: dict[str, Any]) -> None:
+        json_value(frame)
+        validate_schema(frame, schema)
+        if frame["kind"] == "delta":
+            require(
+                frame["nextOffset"] - frame["startOffset"]
+                == len(frame["delta"].encode("utf-8")),
+                "W5 delta does not advance by its UTF-8 bytes",
+            )
+
+    for frame in fixture["valid_frames"]:
+        validate_frame(frame)
+    for case in fixture["invalid_frames"]:
+        try:
+            validate_frame(case["frame"])
+        except ValidationError:
+            continue
+        raise ValidationError(f"W5 invalid frame was accepted: {case['reason']}")
+    return len(fixture["producer_cases"])
+
+
 def validate_session_fixtures(root: Path) -> dict[str, int]:
     fixtures = root / "fixtures"
     documents = {p.name: load_json(p) for p in fixtures.glob("*.json")}
@@ -2143,6 +2175,9 @@ def validate_session_fixtures(root: Path) -> dict[str, int]:
     catalog = documents["session_content_catalog.json"]
     counts = Counter()
     counts["content_trust_decision_cases"] = validate_content_trust(root, documents["content_trust.json"])
+    counts["gateway_w5_producer_cases"] = validate_gateway_w5(
+        documents["gateway_w5.json"], documents["gateway_w5.schema.json"]
+    )
     historical_documents = {
         name
         for name, document in documents.items()

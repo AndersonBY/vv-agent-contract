@@ -1,5 +1,10 @@
 # Changelog
 
+## 44.2.0 — draft
+
+Allocate the optional W5 WebSocket and HTTP/SSE gateway, connection-scoped
+durable replay and best-effort assistant streaming. See [release notes](docs/release-44.2.0.md).
+
 ## 44.1.0
 
 Add the authenticated approval actor and six strict-policy and content-label

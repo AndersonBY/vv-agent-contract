@@ -817,6 +817,8 @@ JSON-RPC behavior is defined below.
 
 ## App Server
 
+The optional network transport follows the [W5 gateway contract](gateway-w5.md).
+
 JSON-RPC 2.0 uses initialized `protocolVersion=v5`. Objects are closed.
 Thread identity equals session identity; turnId equals runId. The session log
 and inbox own execution; connections are subscribers, never execution owners.
