@@ -153,3 +153,27 @@ gets the complete durable prefix and subsequent live text, and continues after
 the original worker dies. Capture network and bus output from the real producer,
 including dropped wakes and deltas, cross-tenant indistinguishability and
 bounded slow-client behavior.
+
+The allocation vectors in `gateway_w5.json` provide synthetic frame examples and
+scenario requirements. The separate topology capture contains the observations
+emitted by the real WebSocket and SSE integration tests in pytest's
+`gateway_topology` property. It records the original cursor digests and offsets,
+writer epochs, dropped wake, incomplete UTF-8 preview, 21 applied durable events,
+one SQL side effect, and process exits. The Node client checked repair from the
+durable result. Python compared the entire applied stream with PostgreSQL and
+checked the unique terminal record and side-effect row. Those comparisons are
+assertions in `tests/gateway/test_distributed_gateway.py` and
+`tests/gateway/distributed_client.mjs`. The capture contains the test's selected
+topology properties. [Producer capture](../fixtures/gateway_w5_producer/topology.json)
+
+The focused run used Python `5cb50cf75be99b512f79d2dd01ab6cf91c50bef3` and
+Contract draft source `a1c58e686bc572611a86c1e1e789e99becd5b229`. The Python
+release lock used `534d7fb3df5f66711f451e7a90c5188257480a84`. Record digests are
+specific to each runtime observation. Given the original focused delivery, the
+extractor verifies its revision and JUnit digest before checking the exact
+committed bytes.
+
+```sh
+python3 scripts/capture_gateway_w5.py "$FOCUSED_EVIDENCE_DIR" \
+  --check fixtures/gateway_w5_producer/topology.json
+```

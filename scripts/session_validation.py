@@ -15,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from capture_gateway_w5 import CAPTURE as W5_CAPTURE, validate_capture as validate_w5_capture
 from contractctl import load_json, strict_json_loads
 
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
@@ -2178,6 +2179,7 @@ def validate_session_fixtures(root: Path) -> dict[str, int]:
     counts["gateway_w5_producer_cases"] = validate_gateway_w5(
         documents["gateway_w5.json"], documents["gateway_w5.schema.json"]
     )
+    counts["gateway_w5_captured_transports"] = validate_w5_capture(load_json(root / W5_CAPTURE))
     historical_documents = {
         name
         for name, document in documents.items()

@@ -25,6 +25,7 @@ import contract_snapshot  # noqa: E402
 import contractctl  # noqa: E402
 import cross_repository_conformance  # noqa: E402
 import record_adoption  # noqa: E402
+from capture_gateway_w5 import CAPTURE as W5_CAPTURE, validate_capture as validate_w5_capture  # noqa: E402
 
 
 def validate_strict_tool_execution_result(
@@ -751,14 +752,29 @@ class ContractRepositoryTests(unittest.TestCase):
 
         self.assertEqual(report["version"], "44.2.0")
         self.assertEqual(report["domains"], 18)
-        self.assertEqual(report["fixture_files"], 87)
-        self.assertEqual(report["manifest_entries"], 86)
+        self.assertEqual(report["fixture_files"], 88)
+        self.assertEqual(report["manifest_entries"], 87)
         self.assertEqual(report["content_trust_decision_cases"], 17)
         self.assertEqual(report["gateway_w5_producer_cases"], 6)
+        self.assertEqual(report["gateway_w5_captured_transports"], 2)
         self.assertEqual(report["w3_producer_backends"], 2)
         self.assertEqual(report["counting_producer_modes"], 3)
         self.assertEqual(report["adoption_status"], matrix["status"])
 
+    def test_gateway_producer_capture_checks_resume_epoch_and_effect_observations(self) -> None:
+        capture = contractctl.load_json(ROOT / W5_CAPTURE)
+        self.assertEqual(validate_w5_capture(capture), 2)
+        for field, replacement, message in (
+            ("resume_cursor", capture["cases"]["sse"]["observed"]["cut_cursor"], "mid-record resume cursor"),
+            ("writer_epochs", [1, 1], "lease takeover"),
+            ("effect_rows", 2, "durable counts"),
+            ("dropped_wake", False, "wake loss"),
+        ):
+            with self.subTest(field=field):
+                altered = copy.deepcopy(capture)
+                altered["cases"]["sse"]["observed"][field] = replacement
+                with self.assertRaisesRegex(contractctl.ContractError, message):
+                    validate_w5_capture(altered)
     def test_runtime_trace_metadata_is_structural(self) -> None:
         traces = [
             json.loads(line)
