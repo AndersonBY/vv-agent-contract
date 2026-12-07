@@ -343,3 +343,10 @@ payload. It raises the storage format floor before an earlier worker can
 claim the session. Earlier session bytes and absent behavior remain readable
 without conversion. The S1 storage major, inbox envelope and App Server v5
 are retained. See [the release notes](release-44.0.0.md).
+
+## 44.1.0 host approval and labeling controls
+
+The public API inventory adds an optional keyword-only approval actor and six
+fields on existing SDK types. These additive host capabilities use the strict
+policy and S1 level-5 rules introduced in 44.0.0. See the
+[release notes](release-44.1.0.md).

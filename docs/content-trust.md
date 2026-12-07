@@ -190,6 +190,10 @@ the binding and the authorized human approving `Principal` from trusted
 sources and authenticates the `approval_answer` as that actor. A display name
 or actor claim in arbitrary metadata cannot grant approval.
 
+A Python host that authenticates the approving user can pass that principal
+through the keyword-only `actor` parameter of `RunHandle.approve`. A positive
+strict approval requires an explicit authenticated user in the session's tenant.
+
 Validate the exact binding and deadline before applying an answer. A denial,
 timeout, expired answer, changed final arguments, mismatched scope or changed
 policy cannot authorize dispatch. For a required W6a approval, start the

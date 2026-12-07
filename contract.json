@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "name": "vv-agent-contract",
-  "version": "44.0.0",
+  "version": "44.1.0",
   "repository": "https://github.com/AndersonBY/vv-agent-contract",
   "fixtures": {
     "path": "fixtures",
     "manifest": "fixtures/SHA256SUMS",
-    "manifest_sha256": "287fba67e6823ef9b01a30fa71da70273aa8e71a59313a27c1a42ce0c7628792"
+    "manifest_sha256": "d643c86c3437c94db1ac08b9c3aa073aa729d9e3a7e9049a63dc2882743a8b40"
   },
   "domains": [
     "system-prompt",

@@ -1,8 +1,8 @@
 # vv-agent-contract
 
-语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。44.0.0 草案定义
-S1 level 5 内容信任标记和严格策略。Python adoption 待完成。Rust 仍冻结于已验证的
-23.0.0 / 0.21.x。参见[发布说明](docs/release-44.0.0.md)。
+语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。44.1.0 收录
+Python 宿主启用 S1 Level 5 严格策略、声明内容标签和提交实名批准的接口。
+Python adoption 待完成。Rust 冻结在已验证的 23.0.0 / 0.21.x。[发布说明](docs/release-44.1.0.md)
 
 实现通过 contract.lock.json 锁定精确版本、revision、artifact 与 manifest 摘要；
 vendored snapshot 只能由同步脚本生成。共享行为先在本仓库定义，再由真实 producer

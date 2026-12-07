@@ -17,6 +17,32 @@ class ContentTrustTests(unittest.TestCase):
         cls.fixture = contractctl.load_json(ROOT / "fixtures/content_trust.json")
         cls.schema = contractctl.load_json(ROOT / "fixtures/content_trust.schema.json")
 
+    def test_python_host_approval_and_content_label_controls(self) -> None:
+        api = contractctl.load_json(ROOT / "fixtures/public_api.json")
+        members = {
+            surface["id"]: {member["id"]: member for member in surface.get("members", [])}
+            for surface in api["surfaces"]
+        }
+        signature = members["run_handle"]["approve"]["python"]["signature"]
+        self.assertEqual(
+            [(p["name"], p["kind"], p["required"]) for p in signature["parameters"]],
+            [
+                ("self", "positional_or_keyword", True),
+                ("request_id", "positional_or_keyword", True),
+                ("decision", "positional_or_keyword", True),
+                ("actor", "keyword_only", False),
+            ],
+        )
+        for surface, names in {
+            "run_config": ("strict_policy", "strict_policy_allowed_tools", "model_allowed_regions"),
+            "tool_metadata": ("output_source", "output_classification"),
+            "tool_execution_result": ("output_labels",),
+        }.items():
+            for name in names:
+                with self.subTest(surface=surface, name=name):
+                    self.assertEqual(members[surface][name]["kind"], "field")
+                    self.assertEqual(members[surface][name]["python"]["name"], name)
+
     def test_allocation_has_independent_label_and_policy_vectors(self) -> None:
         self.assertEqual(session.validate_content_trust(ROOT, self.fixture), 17)
         self.assertEqual(

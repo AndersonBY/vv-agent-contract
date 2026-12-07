@@ -1,6 +1,11 @@
 # Changelog
 
-## 44.0.0 — draft
+## 44.1.0
+
+Add the authenticated approval actor and six strict-policy and content-label
+fields to the Python public API inventory. See [release notes](docs/release-44.1.0.md).
+
+## 44.0.0
 
 S1 feature level 5 adds strict content labels, model endpoint checks, and
 durable baseline decisions and request-bound approvals. Enabled model requests
