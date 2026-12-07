@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "contract_version": "44.1.0",
-  "status": "pending-adoption",
+  "status": "verified",
   "required_implementations": [
     "python"
   ],
@@ -10,7 +10,8 @@
       "repository": "https://github.com/AndersonBY/vv-agent",
       "branch": "main",
       "contract_version": "44.1.0",
-      "status": "pending-adoption"
+      "status": "verified",
+      "verified_revision": "5337188b77ed5b5b48cb20325a444df21d450d76"
     },
     "rust": {
       "repository": "https://github.com/AndersonBY/vv-agent-rs",
@@ -21,5 +22,7 @@
       "verified_revision": "00f4240786f1adea1dc0c4730da8ddd06a5ab8ac"
     }
   },
-  "adoption_note": "Contract 44.1.0 catalogs the strict-policy SDK fields and authenticated approval actor. Required Python producer and central adoption evidence is pending."
+  "adoption_note": "v44.1.0 passed the required implementation snapshots and cross-repository producer gates.",
+  "last_verified_at": "2026-12-07T17:24:04Z",
+  "cross_repository_run": "https://github.com/AndersonBY/vv-agent-contract/actions/runs/47867126123"
 }
