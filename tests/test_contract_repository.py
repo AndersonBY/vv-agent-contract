@@ -1375,6 +1375,7 @@ class ContractRepositoryTests(unittest.TestCase):
                 "visible_bytes",
                 "artifact",
                 "cursor",
+                "output_labels",
             },
             "tool_artifact_ref": {
                 "path",
@@ -2551,6 +2552,8 @@ class ContractRepositoryTests(unittest.TestCase):
                 "result_retention",
                 "capability_tags",
                 "cost_dimensions",
+                "output_source",
+                "output_classification",
             },
         )
         self.assertEqual(
