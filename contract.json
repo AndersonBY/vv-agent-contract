@@ -6,7 +6,7 @@
   "fixtures": {
     "path": "fixtures",
     "manifest": "fixtures/SHA256SUMS",
-    "manifest_sha256": "9415023f6abd6da89c7bcf2e030ba826435295fcd24b185cbbb632f630c60b2f"
+    "manifest_sha256": "7af91aec36cea27390e1ead6b71048ba933e8ef9a4df8a099e180ca90de4b143"
   },
   "domains": [
     "system-prompt",

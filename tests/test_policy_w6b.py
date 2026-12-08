@@ -53,3 +53,28 @@ class PolicyW6bTests(unittest.TestCase):
         altered["approvers"][0]["actor"]["subject_id"] = altered["requester"]["subject_id"]
         with self.assertRaisesRegex(session_validation.ValidationError, "self approval"):
             policy_w6b.validate_approval_quorum(ROOT, altered, policy=policy, rule=rule)
+
+    def test_approval_vote_binds_the_same_policy_scope_and_expiry(self) -> None:
+        policy = self.fixture["policy"]
+        approval = self.fixture["approval_cases"][0]["approval"]
+        rule = policy["rules"][1]
+        approver = approval["approvers"][0]
+        vote = {
+            "operation_id": approval["scope"]["operation_id"],
+            "attempt": approval["scope"]["attempt"],
+            "request_id": "approval-request-1",
+            "request_digest": approval["request_digest"],
+            "decision": "allow_session",
+            "scope": approval["scope"],
+            "policy_digest": approval["policy_digest"],
+            "rule_id": approval["rule_id"],
+            "expires_ms": approval["expires_ms"],
+            "quorum": rule["approvers"]["count"],
+            "actor": approver["actor"],
+            "approved_ms": approver["approved_ms"],
+        }
+        policy_w6b.validate_approval_vote(ROOT, vote, policy=policy, rule=rule)
+        altered = copy.deepcopy(vote)
+        altered["scope"]["rule_id"] = "other-rule"
+        with self.assertRaisesRegex(session_validation.ValidationError, "scope rule mismatch"):
+            policy_w6b.validate_approval_vote(ROOT, altered, policy=policy, rule=rule)

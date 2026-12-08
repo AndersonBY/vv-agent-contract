@@ -73,6 +73,18 @@ def validate_approval_quorum(root: Path, approval: dict[str, Any], *, policy: di
     require(approval["scope"]["expires_ms"] == approval["expires_ms"], "approval scope expiry mismatch")
 
 
+def validate_approval_vote(root: Path, vote: dict[str, Any], *, policy: dict[str, Any], rule: dict[str, Any]) -> None:
+    schema = load_json(root / "fixtures" / SCHEMA_NAME)
+    validate_schema(vote, schema["$defs"]["ApprovalVote"], schema)
+    require(rule["effect"] == "require_approval", "approval vote rule effect mismatch")
+    require(vote["policy_digest"] == policy["digest"], "approval vote policy digest mismatch")
+    require(vote["rule_id"] == rule["id"], "approval vote rule mismatch")
+    require(vote["request_digest"] == vote["scope"]["request_digest"], "approval vote request mismatch")
+    require(vote["policy_digest"] == vote["scope"]["policy_digest"], "approval vote scope policy mismatch")
+    require(vote["rule_id"] == vote["scope"]["rule_id"], "approval vote scope rule mismatch")
+    require(vote["expires_ms"] == vote["scope"]["expires_ms"], "approval vote scope expiry mismatch")
+
+
 def _matches(rule: dict[str, Any], request: dict[str, Any]) -> bool:
     for key, expected in rule["match"].items():
         actual = request.get(key)
