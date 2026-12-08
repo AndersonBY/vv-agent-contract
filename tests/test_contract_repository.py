@@ -752,8 +752,8 @@ class ContractRepositoryTests(unittest.TestCase):
 
         self.assertEqual(report["version"], "45.0.0")
         self.assertEqual(report["domains"], 18)
-        self.assertEqual(report["fixture_files"], 90)
-        self.assertEqual(report["manifest_entries"], 89)
+        self.assertEqual(report["fixture_files"], 92)
+        self.assertEqual(report["manifest_entries"], 91)
         self.assertEqual(report["content_trust_decision_cases"], 17)
         self.assertEqual(report["gateway_w5_producer_cases"], 6)
         self.assertEqual(report["gateway_w5_captured_transports"], 2)
