@@ -1,5 +1,9 @@
 # Changelog
 
+## 45.0.0 — draft
+
+W6b adds the declarative policy document, canonical digest, policy decision point response, and multi-approver binding. See [release notes](docs/release-45.0.0.md).
+
 ## 44.2.0 — draft
 
 Allocate the optional W5 WebSocket and HTTP/SSE gateway, connection-scoped

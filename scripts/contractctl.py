@@ -369,12 +369,29 @@ def validate_contract(root: Path) -> dict[str, Any]:
     if missing_docs:
         raise ContractError(f"missing contract documentation: {missing_docs}")
 
-    from session_validation import ValidationError, validate_session_fixtures
+    from session_validation import ValidationError, validate_schema, validate_session_fixtures
 
     try:
         session_report = validate_session_fixtures(root)
     except ValidationError as exc:
         raise ContractError(f"session fixtures: {exc}") from exc
+    if version == "45.0.0":
+        from policy_w6b import validate_policy_document, validate_approval_quorum
+        policy_fixture = load_json(fixtures / "policy_w6b.json")
+        policy_schema = load_json(fixtures / "policy_w6b.schema.json")
+        try:
+            validate_schema(policy_fixture, policy_schema)
+            validate_policy_document(root, policy_fixture["policy"])
+            validate_approval_quorum(
+                root, policy_fixture["approval_cases"][0]["approval"],
+                policy=policy_fixture["policy"], rule=policy_fixture["policy"]["rules"][1],
+            )
+        except (ValidationError, KeyError, IndexError) as exc:
+            raise ContractError(f"W6b policy fixture: {exc}") from exc
+        session_report.update({
+            "policy_w6b_decision_cases": len(policy_fixture["decision_cases"]),
+            "policy_w6b_approval_cases": len(policy_fixture["approval_cases"]),
+        })
     public_api = load_json(fixtures / "public_api.json")
     if (
         public_api.get("schema_version") != 15

@@ -359,3 +359,11 @@ and RunEvent v6 shapes and uses the existing S1 storage and feature levels.
 The independent envelope and new endpoints are a minor capability addition.
 Changing the existing closed RPC shape or its local behavior requires a separate
 contract decision. See the [release notes](release-44.2.0.md).
+
+## 45.0.0 declarative policy and approvals
+
+45.0.0 is a major release. W6b adds the closed declarative policy document,
+policy decision point response, canonical policy digest, and multi-approver
+approval scope. These fields change the policy and approval contract shape.
+The W6a baseline decisions remain the current default policy behavior. Python
+adoption and the central producer gate are pending for this allocation.

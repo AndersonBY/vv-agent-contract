@@ -1,8 +1,8 @@
 # vv-agent-contract
 
-语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。44.2.0 草案定义
+语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。45.0.0 草案定义 W6b 声明式策略边界，
 App Server v5 的可选 W5 网络网关。Python adoption 待完成。Rust 冻结在已验证的
-23.0.0 / 0.21.x。[发布说明](docs/release-44.2.0.md)
+23.0.0 / 0.21.x。[发布说明](docs/release-45.0.0.md)
 
 实现通过 contract.lock.json 锁定精确版本、revision、artifact 与 manifest 摘要；
 vendored snapshot 只能由同步脚本生成。共享行为先在本仓库定义，再由真实 producer
