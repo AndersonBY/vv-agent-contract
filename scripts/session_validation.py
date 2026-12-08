@@ -41,6 +41,7 @@ INBOX_KINDS = {
     "follow_up",
     "provider_result",
     "approval_answer",
+    "approval_vote",
     "child_result",
     "control",
     "provider_evidence",
