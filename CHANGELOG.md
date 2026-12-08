@@ -1,13 +1,8 @@
-
-## 45.0.0
-
-- Allocate the W8 audit consumer, stable JSONL/HTTP event format, canonical byte verification and chain/deduplication rules.
-
 # Changelog
 
 ## 45.0.0 — draft
 
-W6b adds the declarative policy document, canonical digest, policy decision point response, and multi-approver binding. See [release notes](docs/release-45.0.0.md).
+W6b adds the declarative policy document, canonical digest, policy decision point response, multi-approver binding, and the W8 audit consumer with stable JSONL/HTTP delivery, canonical byte verification, and chain/deduplication rules. See [release notes](docs/release-45.0.0.md).
 
 ## 44.2.0 — draft
 
