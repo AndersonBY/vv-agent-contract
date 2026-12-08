@@ -5361,6 +5361,74 @@
         "expires_ms",
         "quorum"
       ]
+    },
+    "InboxEnvelopeLevel6": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "feature_level": {
+          "const": 6,
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "S1",
+          "type": "string"
+        },
+        "actor": {
+          "$ref": "#/$defs/Principal"
+        },
+        "admission_proof": {
+          "$ref": "#/$defs/AdmissionProof"
+        },
+        "input_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string"
+        },
+        "target_turn_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "available_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "feature_level",
+        "schema_version",
+        "actor",
+        "admission_proof",
+        "input_id",
+        "kind",
+        "target_turn_id",
+        "generation",
+        "available_ms",
+        "payload"
+      ]
     }
   }
 }
