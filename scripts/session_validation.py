@@ -84,6 +84,8 @@ KEYWORDS = {
     "required",
     "additionalProperties",
     "items",
+    "minItems",
+    "maxItems",
     "uniqueItems",
     "minLength",
     "maxLength",
@@ -164,6 +166,10 @@ def validate_schema(
         require(name in root.get("$defs", {}), f"missing schema definition: {name}")
         validate_schema(value, root["$defs"][name], root)
         return
+    if "minItems" in schema:
+        require(isinstance(value, list) and len(value) >= schema["minItems"], "too few items")
+    if "maxItems" in schema:
+        require(isinstance(value, list) and len(value) <= schema["maxItems"], "too many items")
     if "type" in schema:
         types = {
             "null": value is None,
@@ -2156,6 +2162,57 @@ def validate_gateway_w5(fixture: dict[str, Any], schema: dict[str, Any]) -> int:
     return len(fixture["producer_cases"])
 
 
+def validate_audit_protocol(fixture: dict[str, Any], schema: dict[str, Any]) -> int:
+    """Validate allocation vectors for the durable audit consumer and sinks."""
+    check_schema_keywords(schema)
+    validate_schema(fixture, schema)
+    require(
+        fixture["status"] == "contract-allocation-only"
+        and fixture["consumer"]
+        == {
+            "name": "audit",
+            "delivery": "at_least_once",
+            "cursor_ack": "after_sink_accept",
+            "deduplication_key": ["session_id", "seq"],
+            "batch_boundary": "whole_commit",
+            "requires_execution_lease": False,
+        },
+        "audit consumer boundary",
+    )
+    accepted = [case for case in fixture["events"] if case["accepted"]]
+    previous = None
+    for case in accepted:
+        event = case["event"]
+        canonical = jcs_bytes(Path(__file__).resolve().parents[1], event)
+        require(
+            base64.b64encode(canonical).decode("ascii") == case["canonical_bytes_base64"]
+            and hashlib.sha256(canonical).hexdigest() == case["event_digest"],
+            f"audit canonical bytes: {case['name']}",
+        )
+        expected_previous = (
+            initial_chain(event["tenant_id"], event["session_id"])
+            if event["seq"] == 1
+            else previous
+        )
+        require(expected_previous is not None, "audit chain starts at seq 1")
+        require(
+            event["chain_digest"]
+            == frame_chain(expected_previous, event["seq"], event["record_digest"]),
+            f"audit chain: {case['name']}",
+        )
+        previous = event["chain_digest"]
+    rejected = [case for case in fixture["events"] if not case["accepted"]]
+    require(rejected and rejected[0]["reason"], "audit negative chain vector")
+    by_name = {case["name"]: case for case in fixture["delivery_cases"]}
+    require(
+        by_name["ack_after_sink"]["cursor_advance"]
+        and not by_name["sink_failure_retries"]["cursor_advance"]
+        and by_name["duplicate_same_bytes"]["cursor_advance"]
+        and not by_name["duplicate_conflicting_bytes"]["cursor_advance"],
+        "audit ACK and deduplication boundaries",
+    )
+    return len(fixture["events"]) + len(fixture["delivery_cases"])
+
 def validate_session_fixtures(root: Path) -> dict[str, int]:
     fixtures = root / "fixtures"
     documents = {p.name: load_json(p) for p in fixtures.glob("*.json")}
@@ -2180,6 +2237,9 @@ def validate_session_fixtures(root: Path) -> dict[str, int]:
         documents["gateway_w5.json"], documents["gateway_w5.schema.json"]
     )
     counts["gateway_w5_captured_transports"] = validate_w5_capture(load_json(root / W5_CAPTURE))
+    counts["audit_protocol_cases"] = validate_audit_protocol(
+        documents["audit_protocol.json"], documents["audit_protocol.schema.json"]
+    )
     historical_documents = {
         name
         for name, document in documents.items()

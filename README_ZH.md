@@ -27,3 +27,5 @@ python3 scripts/contractctl.py build --output-dir dist
 - [内容信任和严格策略](docs/content-trust.md)
 - [Authoring and adoption](docs/change-workflow.md)
 - [Version policy](docs/versioning-policy.md)
+
+W8 审计导出契约见 [docs/audit-w8.md](docs/audit-w8.md)，实现接入仍待验收。

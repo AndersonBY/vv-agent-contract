@@ -1,3 +1,8 @@
+
+## 45.0.0
+
+- Allocate the W8 audit consumer, stable JSONL/HTTP event format, canonical byte verification and chain/deduplication rules.
+
 # Changelog
 
 ## 45.0.0 — draft

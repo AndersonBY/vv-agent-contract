@@ -757,6 +757,7 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertEqual(report["content_trust_decision_cases"], 17)
         self.assertEqual(report["gateway_w5_producer_cases"], 6)
         self.assertEqual(report["gateway_w5_captured_transports"], 2)
+        self.assertEqual(report["audit_protocol_cases"], 7)
         self.assertEqual(report["w3_producer_backends"], 2)
         self.assertEqual(report["counting_producer_modes"], 3)
         self.assertEqual(report["adoption_status"], matrix["status"])
