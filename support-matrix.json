@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "contract_version": "44.2.0",
-  "status": "pending-adoption",
+  "status": "verified",
   "required_implementations": [
     "python"
   ],
@@ -10,7 +10,8 @@
       "repository": "https://github.com/AndersonBY/vv-agent",
       "branch": "main",
       "contract_version": "44.2.0",
-      "status": "pending-adoption"
+      "status": "verified",
+      "verified_revision": "3300dce9362ffec20927dd51838d6d04a10c075b"
     },
     "rust": {
       "repository": "https://github.com/AndersonBY/vv-agent-rs",
@@ -21,5 +22,7 @@
       "verified_revision": "00f4240786f1adea1dc0c4730da8ddd06a5ab8ac"
     }
   },
-  "adoption_note": "W5 gateway allocation. Real producer and cross-repository adoption evidence are pending."
+  "adoption_note": "v44.2.0 passed the required implementation snapshots and cross-repository producer gates.",
+  "last_verified_at": "2026-12-08T06:05:16Z",
+  "cross_repository_run": "https://github.com/AndersonBY/vv-agent-contract/actions/runs/47993888570"
 }
