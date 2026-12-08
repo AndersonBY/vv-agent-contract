@@ -23,8 +23,9 @@ commit. The producer must preserve the event until the audit cursor is acked.
 
 The built-in JSONL sink appends one canonical JSON object and a newline, flushes
 and calls `fsync` before returning `acknowledged=true`. A partial final line is
-rejected during recovery and is retried from the last acknowledged cursor. The
-HTTP sink sends one event per `POST` with `Content-Type: application/json` and
+rejected fail-closed during recovery and must be repaired or quarantined before
+delivery retries from the last acknowledged cursor. The HTTP sink sends one
+event per `POST` with `Content-Type: application/json` and
 `Idempotency-Key: audit/{session_id}/{seq}`. Only an authenticated `2xx` response
 acknowledges delivery. Timeouts, connection failures and non-2xx responses leave
 the cursor unchanged and are retried with bounded backoff.
