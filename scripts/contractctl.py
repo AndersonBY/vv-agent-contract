@@ -394,10 +394,10 @@ def validate_contract(root: Path) -> dict[str, Any]:
         })
     public_api = load_json(fixtures / "public_api.json")
     if (
-        public_api.get("schema_version") != 15
-        or public_api.get("contract") != "vv-agent-public-api-v15"
+        public_api.get("schema_version") != 16
+        or public_api.get("contract") != "vv-agent-public-api-v16"
     ):
-        raise ContractError("public_api.json must use the current v15 inventory")
+        raise ContractError("public_api.json must use the current v16 inventory")
     for path in required_docs + list((root / "docs").glob("*.md")):
         if path.name == "CHANGELOG.md":
             continue

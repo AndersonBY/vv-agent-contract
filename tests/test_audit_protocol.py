@@ -44,6 +44,26 @@ class AuditProtocolTests(unittest.TestCase):
         cls.fixture = json.loads((ROOT / "fixtures/audit_protocol.json").read_text())
         cls.schema = json.loads((ROOT / "fixtures/audit_protocol.schema.json").read_text())
 
+    def test_public_api_inventory_declares_audit_surfaces(self) -> None:
+        inventory = json.loads((ROOT / "fixtures/public_api.json").read_text())
+        self.assertEqual(inventory["contract"], "vv-agent-public-api-v16")
+        capabilities = {
+            capability["id"]: capability
+            for domain in inventory["domains"]
+            for capability in domain.get("capabilities", [])
+        }
+        for capability_id, target in {
+            "audit.sink": "vv_agent.session.audit.AuditSink",
+            "audit.jsonl_sink": "vv_agent.session.audit.JsonlAuditSink",
+            "audit.http_sink": "vv_agent.session.audit.HttpAuditSink",
+            "audit.verify_chain": "vv_agent.session.audit.verify_audit_chain",
+            "audit.deliver": "vv_agent.session.audit.deliver_audit",
+        }.items():
+            self.assertEqual(capabilities[capability_id]["python"], target)
+        surfaces = {surface["id"]: surface for surface in inventory["surfaces"]}
+        self.assertEqual(surfaces["audit_sink"]["python_target"], capabilities["audit.sink"]["python"])
+        self.assertEqual(surfaces["audit_deliver"]["python_target"], capabilities["audit.deliver"]["python"])
+
     def test_fixture_declares_durable_consumer_and_both_sinks(self) -> None:
         self.assertEqual(self.fixture["consumer"]["name"], "audit")
         self.assertEqual(self.fixture["consumer"]["delivery"], "at_least_once")
@@ -61,12 +81,12 @@ class AuditProtocolTests(unittest.TestCase):
             raw = jcs_bytes(event)
             self.assertEqual(base64.b64encode(raw).decode(), case["canonical_bytes_base64"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), case["event_digest"])
-            self.assertEqual(event["record_digest"], "1" * 64 if event["seq"] == 1 else "2" * 64)
+            self.assertEqual(event["record_digest"], chr(96 + event["seq"]) * 64)
             expected = initial_chain(event["tenant_id"], event["session_id"]) if event["seq"] == 1 else previous
             self.assertEqual(event["chain_digest"], next_chain(expected, event["seq"], event["record_digest"]))
             previous = event["chain_digest"]
-            self.assertIsNone(event["content"] if event["seq"] == 1 else None)
-        self.assertEqual(events[1]["event"]["content"]["mode"], "included")
+            self.assertIn("record_kind", event)
+        self.assertEqual(events[1]["event"]["policy"]["policy_digest"], "a" * 64)
 
     def test_chain_mismatch_is_rejected_without_cursor_advance(self) -> None:
         case = next(case for case in self.fixture["events"] if case["name"] == "chain_mismatch")
@@ -96,11 +116,7 @@ class AuditProtocolTests(unittest.TestCase):
         event = self.fixture["events"][0]["event"]
         self.assertEqual(
             set(event),
-            {"schema_version", "tenant_id", "session_id", "seq", "record_digest", "chain_digest", "writer_epoch", "created_ms", "record", "content"},
-        )
-        self.assertEqual(
-            set(event["record"]),
-            {"record_id", "kind", "turn_id", "operation_id", "attempt", "principal", "policy_decision"},
+            {"schema_version", "tenant_id", "session_id", "seq", "record_digest", "chain_digest", "record_kind", "turn_id", "operation_id", "attempt", "policy", "identity"},
         )
         altered = copy.deepcopy(event)
         altered["unexpected"] = True

@@ -1455,8 +1455,8 @@ class ContractRepositoryTests(unittest.TestCase):
         public_api = json.loads(
             (ROOT / "fixtures/public_api.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(public_api["contract"], "vv-agent-public-api-v15")
-        self.assertEqual(public_api["schema_version"], 15)
+        self.assertEqual(public_api["contract"], "vv-agent-public-api-v16")
+        self.assertEqual(public_api["schema_version"], 16)
         capabilities = {
             item["id"]
             for domain in public_api["domains"]

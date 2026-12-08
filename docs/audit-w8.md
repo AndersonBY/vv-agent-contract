@@ -1,6 +1,6 @@
 # W8 audit export
 
-Contract 44.3.0 defines an independent audit consumer for the S1 session log.
+Contract 45.0.0 defines an independent audit consumer for the S1 session log.
 Audit is a durable delivery path for compliance and evidence. It is separate from
 telemetry, which may acknowledge before a non-transactional processor and may
 lose data after that acknowledgement.
@@ -31,15 +31,12 @@ the cursor unchanged and are retried with bounded backoff.
 
 ## Stable event format
 
-Every line and HTTP body is a closed `vv-agent.audit-event.v1` object. It carries
-the tenant and session identity, ordered sequence, record and chain digests,
-writer epoch and committed time. `record` is the structural skeleton needed for
-independent review. It includes record identity, kind, turn/operation identity,
-attempt, principal and any policy decision. Host, model, user and tool bodies
-are omitted by default. `content` is `null` in skeleton mode. A caller may opt in
-to `content.mode = "included"`, in which case the body is carried under the
-explicit opaque `body` member. Content inclusion never changes the record or
-chain digest.
+Every line and HTTP body is a closed `audit.v1` object. It carries the tenant
+and session identity, ordered sequence, record and chain digests, plus the
+structural skeleton fields `record_kind`, `turn_id`, `operation_id`, `attempt`,
+`policy` and `identity`. Host, model, user and tool bodies are omitted. The
+current allocation is skeleton-only. An explicitly authorized body export needs
+an additional contract allocation and must not be inferred from this event.
 
 The event canonical bytes are RFC 8785 JSON (JCS), encoded as UTF-8 without a
 trailing newline. `record_digest` is the SHA-256 of the logical S1 record's
