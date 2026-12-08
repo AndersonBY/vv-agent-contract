@@ -62,7 +62,8 @@ class AuditProtocolTests(unittest.TestCase):
             self.assertEqual(capabilities[capability_id]["python"], target)
         surfaces = {surface["id"]: surface for surface in inventory["surfaces"]}
         self.assertEqual(surfaces["audit_sink"]["python_target"], capabilities["audit.sink"]["python"])
-        self.assertEqual(surfaces["audit_deliver"]["python_target"], capabilities["audit.deliver"]["python"])
+        self.assertEqual(surfaces["audit_verify_chain"]["python_target"], "vv_agent.session.audit")
+        self.assertEqual(surfaces["audit_deliver"]["python_target"], "vv_agent.session.audit")
 
     def test_fixture_declares_durable_consumer_and_both_sinks(self) -> None:
         self.assertEqual(self.fixture["consumer"]["name"], "audit")
