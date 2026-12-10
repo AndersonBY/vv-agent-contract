@@ -484,7 +484,9 @@ def inbox_payload_defs() -> dict[str, Any]:
             "request_id": TEXT,
             "request_digest": HASH,
             "scope": ref("ContentRef"),
-        }
+            "quorum": POSITIVE,
+        },
+        required=("kind", "request_id", "request_digest", "scope"),
     )
     user_handle = obj(
         {
@@ -564,6 +566,35 @@ def inbox_payload_defs() -> dict[str, Any]:
             }
         ),
         "ApprovalAnswerPayload": approval,
+        "ApprovalScope": obj(
+            {
+                "session_id": TEXT,
+                "turn_id": TEXT,
+                "operation_id": TEXT,
+                "attempt": POSITIVE,
+                "request_digest": HASH,
+                "tool": TEXT,
+                "arguments_digest": HASH,
+                "policy_digest": HASH,
+                "rule_id": TEXT,
+                "expires_ms": NONNEGATIVE,
+            }
+        ),
+        "ApprovalVotePayload": obj(
+            {
+                "operation_id": TEXT,
+                "attempt": POSITIVE,
+                "request_id": TEXT,
+                "request_digest": HASH,
+                "decision": enum("allow_session", "deny", "timeout"),
+                "scope": ref("ApprovalScope"),
+                "policy_digest": HASH,
+                "rule_id": TEXT,
+                "expires_ms": NONNEGATIVE,
+                "quorum": POSITIVE,
+                "approved_ms": NONNEGATIVE,
+            }
+        ),
         "ChildResultPayload": obj(
             {
                 "session_id": TEXT,
@@ -912,6 +943,7 @@ def inbox_kind_map() -> dict[str, str]:
         "follow_up": "ContentPayload",
         "provider_result": "ProviderResultPayload",
         "approval_answer": "ApprovalAnswerPayload",
+        "approval_vote": "ApprovalVotePayload",
         "child_result": "ChildResultPayload",
         "control": "ControlPayload",
         "provider_evidence": "ProviderEvidencePayload",
@@ -1114,6 +1146,12 @@ def inbox_schema_item(defs: dict[str, Any]) -> dict[str, Any]:
             **common,
         }
     )
+    level6_envelope = obj(
+        {
+            "feature_level": {"const": 6, "type": "integer"},
+            **common,
+        }
+    )
     branches = []
     for kind, payload_name in inbox_kind_map().items():
         branches.append(
@@ -1159,9 +1197,24 @@ def inbox_schema_item(defs: dict[str, Any]) -> dict[str, Any]:
             ]
         }
     )
+    branches.append(
+        {
+            "allOf": [
+                ref("InboxEnvelopeLevel6"),
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": "approval_vote"},
+                        "payload": ref("ApprovalVotePayload"),
+                    },
+                },
+            ]
+        }
+    )
     defs["InboxEnvelope"] = envelope
     defs["InboxEnvelopeLevel2"] = level2_envelope
     defs["InboxEnvelopeLevel3"] = level3_envelope
+    defs["InboxEnvelopeLevel6"] = level6_envelope
     return {"oneOf": branches}
 
 
