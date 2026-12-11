@@ -452,7 +452,19 @@ def verify_w8_producer_capture(
         raise GateError("W8 producer capture Contract provenance does not match the selected lock")
     with tempfile.NamedTemporaryFile(prefix="vv-agent-w8-capture-", suffix=".json") as capture:
         run(
-            [python312, str(script), "--output", capture.name, "--contract-repo", str(contract_root)],
+            [
+                "uv",
+                "run",
+                "--no-sync",
+                "--python",
+                PYTHON_VERSION,
+                "python",
+                str(script),
+                "--output",
+                capture.name,
+                "--contract-repo",
+                str(contract_root),
+            ],
             cwd=python_root,
             env=env,
             label="capture W8 producer evidence",
