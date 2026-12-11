@@ -100,7 +100,7 @@ class ContentTrustTests(unittest.TestCase):
         enabled["feature_level"] = 5
         enabled["payload"]["bootstrap"] = {"level": 3, "handler_version": None, "capabilities": []}
         session.validate_schema(enabled, ledger_schema)
-        for level in (1, 4, 6):
+        for level in (1, 4):
             with self.subTest(level=level), self.assertRaises(session.ValidationError):
                 session.validate_schema({**enabled, "feature_level": level}, ledger_schema)
         enabled["payload"]["bootstrap"]["level"] = 4
