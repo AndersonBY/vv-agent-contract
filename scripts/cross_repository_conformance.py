@@ -475,8 +475,8 @@ def python_preflight(
     env: dict[str, str],
     python312: str,
     *,
-    contract_sha: str,
-    python_sha: str,
+    contract_sha: str | None = None,
+    python_sha: str | None = None,
 ) -> None:
     run(
         [python312, "scripts/contract_snapshot.py", "--repo-root", ".", "check", "--source", str(contract_root)],
@@ -500,10 +500,11 @@ def python_preflight(
     if has_w5_fixtures(contract_root):
         sync.extend(["--extra", "gateway", "--extra", "postgres", "--extra", "gateway-redis"])
     run(sync, cwd=python_root, env=env, label="install locked Python gate dependencies")
-    verify_w8_producer_capture(
-        contract_root, python_root, env,
-        contract_sha=contract_sha, python_sha=python_sha, python312=python312,
-    )
+    if contract_sha is not None and python_sha is not None:
+        verify_w8_producer_capture(
+            contract_root, python_root, env,
+            contract_sha=contract_sha, python_sha=python_sha, python312=python312,
+        )
     verify_python(
         ["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python"],
         cwd=python_root,
