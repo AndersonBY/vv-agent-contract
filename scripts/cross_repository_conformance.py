@@ -403,12 +403,80 @@ def contract_checks(
     return artifacts[0]
 
 
+def verify_w8_producer_capture(
+    contract_root: Path,
+    python_root: Path,
+    env: dict[str, str],
+    *,
+    contract_sha: str,
+    python_sha: str,
+    python312: str,
+) -> None:
+    script = python_root / "scripts/capture_w8_producer.py"
+    fixture = python_root / "tests/fixtures/producer/w8_audit_protocol.json"
+    if not script.is_file() and not fixture.is_file():
+        return
+    if not script.is_file() or not fixture.is_file():
+        raise GateError("W8 producer capture script and fixture must be shipped together")
+    evidence = json.loads(fixture.read_text(encoding="utf-8"))
+    provenance = evidence.get("provenance")
+    if not isinstance(provenance, dict):
+        raise GateError("W8 producer fixture is missing provenance")
+    source_revision = provenance.get("source_revision")
+    if not isinstance(source_revision, str) or not FULL_SHA.fullmatch(source_revision):
+        raise GateError("W8 producer provenance source_revision is not a full SHA")
+    source_tree = output(
+        ["git", "rev-parse", f"{source_revision}^{{tree}}"],
+        cwd=python_root,
+        env=env,
+        label="read W8 producer capture source tree",
+    ).strip()
+    if source_tree != provenance.get("source_tree"):
+        raise GateError("W8 producer provenance source_tree does not match source_revision")
+    ancestry = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", source_revision, python_sha],
+        cwd=python_root,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if ancestry.returncode != 0:
+        raise GateError("W8 producer capture is not bound to the selected Python revision")
+    lock = json.loads((python_root / "contract.lock.json").read_text(encoding="utf-8"))
+    if (
+        provenance.get("contract_version") != lock.get("contract_version")
+        or provenance.get("contract_revision") != contract_sha
+        or provenance.get("contract_fixture_manifest_sha256") != lock.get("fixture_manifest_sha256")
+        or provenance.get("adoption_evidence") is not False
+    ):
+        raise GateError("W8 producer capture Contract provenance does not match the selected lock")
+    with tempfile.NamedTemporaryFile(prefix="vv-agent-w8-capture-", suffix=".json") as capture:
+        run(
+            [python312, str(script), "--output", capture.name, "--contract-repo", str(contract_root)],
+            cwd=python_root,
+            env=env,
+            label="capture W8 producer evidence",
+        )
+        captured = json.loads(Path(capture.name).read_text(encoding="utf-8"))
+    if captured.get("provenance", {}).get("source_revision") != python_sha:
+        raise GateError("W8 producer capture did not execute the selected Python revision")
+    producer_tests = captured.get("producer_tests")
+    if not isinstance(producer_tests, list) or len(producer_tests) != 4 or any(
+        not isinstance(item, dict) or item.get("passed") is not True
+        for item in producer_tests
+    ):
+        raise GateError("W8 producer capture does not contain four passing SQL producer nodes")
+
+
 def python_preflight(
     contract_root: Path,
     python_root: Path,
     artifact: Path,
     env: dict[str, str],
     python312: str,
+    *,
+    contract_sha: str,
+    python_sha: str,
 ) -> None:
     run(
         [python312, "scripts/contract_snapshot.py", "--repo-root", ".", "check", "--source", str(contract_root)],
@@ -432,6 +500,10 @@ def python_preflight(
     if has_w5_fixtures(contract_root):
         sync.extend(["--extra", "gateway", "--extra", "postgres", "--extra", "gateway-redis"])
     run(sync, cwd=python_root, env=env, label="install locked Python gate dependencies")
+    verify_w8_producer_capture(
+        contract_root, python_root, env,
+        contract_sha=contract_sha, python_sha=python_sha, python312=python312,
+    )
     verify_python(
         ["uv", "run", "--no-sync", "--python", PYTHON_VERSION, "python"],
         cwd=python_root,
@@ -998,7 +1070,10 @@ def main() -> int:
             env = postgres_context.__enter__()
         probe_postgres(env, cwd=contract_root)
         artifact = contract_checks(contract_root, env, args.contract_sha, artifact_root, python312)
-        python_preflight(contract_root, python_root, artifact, env, python312)
+        python_preflight(
+            contract_root, python_root, artifact, env, python312,
+            contract_sha=args.contract_sha, python_sha=args.python_sha,
+        )
         historical_root = env.pop("_VV_AGENT_HISTORICAL_ROOT", None)
         plan = test_plan(python_root, env)
         w5 = has_w5_fixtures(contract_root)
