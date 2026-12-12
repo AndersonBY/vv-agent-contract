@@ -53,5 +53,7 @@ authority, retry eligibility or successful business effects from an audit event.
 
 See [`audit_protocol.json`](../fixtures/audit_protocol.json) and its strict
 [`schema`](../fixtures/audit_protocol.schema.json) for vectors and negative
-cases. Producer capture, Python adoption and cross-repository acceptance remain
-pending for this allocation.
+cases. The producer capture and Python adoption were verified in the Contract
+45.0.0 central gate; the current status and exact revisions live in
+[`support-matrix.json`](../support-matrix.json) and
+[`release-45.0.0.md`](release-45.0.0.md).

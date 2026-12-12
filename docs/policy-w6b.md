@@ -22,5 +22,6 @@ request, rule, policy, or expiry cannot reuse the approval.
 
 The canonical allocation and negative-free structural vectors are in
 `fixtures/policy_w6b.json`, with its closed schema in
-`fixtures/policy_w6b.schema.json`. The fixture is contract-allocation-only
-until a producer capture and Python adoption gate are recorded.
+`fixtures/policy_w6b.schema.json`. Python producer capture and adoption were
+verified in the Contract 45.0.0 central gate; the fixture remains the
+language-neutral source of truth for that adopted behavior.

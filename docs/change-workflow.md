@@ -59,6 +59,15 @@ Recording adoption requires contract and Python main refs. record_adoption.py
 records the exact Python revision/run URL and preserves the entire frozen Rust
 entry. Only then may the support matrix become verified.
 
+## Current verified adoption
+
+Contract 45.0.0 is the current verified release. The support matrix records
+Python revision `1ddc6715f23a995e01914507aa43724b6d004470`, Contract revision
+`d32c3a83bfc6dc0ce6de35bd04c8b3b501ba50b1`, and central run
+`48936077390`. Rust remains frozen at its verified 23.0.0 / 0.21.x baseline.
+Future changes must start a new exact revision pair and must not overwrite this
+evidence with a candidate or a local-only result.
+
 ## Frozen implementations
 
 Support-matrix schema 2 explicitly lists required implementations and per-entry

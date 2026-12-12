@@ -1000,8 +1000,10 @@ the retry start is emitted. A crash, rejection, failed persistence, missing
 owner/slot binding, or second submission makes the boundary query/evidence-only.
 The W3 synthetic vectors are in
 `fixtures/execution_worker_w3.json`. The [43.0.2 draft evidence](release-43.0.2.md)
-records the signed Python producer path on SQLite and PostgreSQL. Python W3
-adoption remains required work.
+records the historical signed Python producer path on SQLite and PostgreSQL.
+W3 is included in the verified Python 1.2.0 / Contract 45.0.0 gate; the
+support matrix and [current release notes](release-45.0.0.md) own the exact
+adoption revisions.
 
 ### Submission and control
 

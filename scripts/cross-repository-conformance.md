@@ -46,6 +46,17 @@ same PostgreSQL service first. Fix reproducible failures and rerun the local
 gate. Reserve Actions debugging for a demonstrated difference in the runner
 environment, service or permissions.
 
+## Current verified pair
+
+The current verified pair is Python
+`1ddc6715f23a995e01914507aa43724b6d004470` with Contract
+`d32c3a83bfc6dc0ce6de35bd04c8b3b501ba50b1`. Its canonical plan SHA is
+`82ec8676edc8f57b42a2da5fc1e873de2173de55e6055a7183afdb10e56a7208`, and the
+official [cross-repository run](https://github.com/AndersonBY/vv-agent-contract/actions/runs/48936077390)
+passed and recorded central adoption. The Python [release run](https://github.com/AndersonBY/vv-agent/actions/runs/48941403125)
+published v1.2.0. Keep this pair as the evidence baseline; reproduce any new
+failure locally against its exact commits before debugging Actions.
+
 ## Contract 39 history
 
 Contract 39.0.0 and Python P1 revision `54a437d1298ddcf400d7ec83f72bf508385ff9aa`

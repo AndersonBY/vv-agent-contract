@@ -145,6 +145,12 @@ confidentiality and isolation even when the broker drops messages.
 
 ## Acceptance
 
+The W5 allocation is included in the verified Contract 45.0.0 Python adoption.
+The final 1.2.0 gate used the frozen Python/Contract pair and canonical plan
+recorded in [the Python release notes](https://github.com/AndersonBY/vv-agent/blob/main/docs/releases/1.2.0.md).
+The historical topology capture below keeps its original revision binding; it
+is not relabeled as a fresh release-topology run.
+
 The generated TypeScript package reuses the existing v5 types and validates the
 gateway frames. It restores subscriptions with fresh authentication and bounded
 backoff after connection loss. Run the same replay and authorization cases over
@@ -166,12 +172,13 @@ assertions in `tests/gateway/test_distributed_gateway.py` and
 `tests/gateway/distributed_client.mjs`. The capture contains the test's selected
 topology properties. [Producer capture](../fixtures/gateway_w5_producer/topology.json)
 
-The focused run used Python `5cb50cf75be99b512f79d2dd01ab6cf91c50bef3` and
-Contract draft source `a1c58e686bc572611a86c1e1e789e99becd5b229`. The Python
-release lock used `534d7fb3df5f66711f451e7a90c5188257480a84`. Record digests are
-specific to each runtime observation. Given the original focused delivery, the
-extractor verifies its revision and JUnit digest before checking the exact
-committed bytes.
+The historical focused run used Python `5cb50cf75be99b512f79d2dd01ab6cf91c50bef3`
+and Contract draft source `a1c58e686bc572611a86c1e1e789e99becd5b229`. The
+Python release lock used `534d7fb3df5f66711f451e7a90c5188257480a84`. Record
+digests are specific to each runtime observation. Given the original focused
+delivery, the extractor verifies its revision and JUnit digest before checking
+the exact committed bytes. These are historical topology evidence; current
+adoption is recorded by the Contract 45.0.0 support matrix.
 
 ```sh
 python3 scripts/capture_gateway_w5.py "$FOCUSED_EVIDENCE_DIR" \

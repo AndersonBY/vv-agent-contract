@@ -1,7 +1,7 @@
 # vv-agent-contract
 
-语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。45.0.0 草案定义 W6b 声明式策略边界，
-App Server v5 的可选 W5 网络网关。Python adoption 待完成。Rust 冻结在已验证的
+语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。Contract 45.0.0 是当前已验证的正式版本，
+定义 App Server v5 的 W6b 声明式策略边界和 W8 审计导出。Python adoption 已通过中央 conformance 门禁；Rust 冻结在已验证的
 23.0.0 / 0.21.x。[发布说明](docs/release-45.0.0.md)
 
 实现通过 contract.lock.json 锁定精确版本、revision、artifact 与 manifest 摘要；
@@ -28,4 +28,4 @@ python3 scripts/contractctl.py build --output-dir dist
 - [Authoring and adoption](docs/change-workflow.md)
 - [Version policy](docs/versioning-policy.md)
 
-W8 审计导出契约见 [docs/audit-w8.md](docs/audit-w8.md)，实现接入仍待验收。
+W8 审计导出契约见 [docs/audit-w8.md](docs/audit-w8.md)，已包含在 Contract 45.0.0 的 Python adoption 验证中。

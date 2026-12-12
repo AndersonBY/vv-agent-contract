@@ -1,13 +1,21 @@
 # Changelog
 
-## 45.0.0 — draft
+## 45.0.0 — 2026-12-11
 
 W6b adds the declarative policy document, canonical digest, policy decision point response, multi-approver binding, and the W8 audit consumer with stable JSONL/HTTP delivery, canonical byte verification, and chain/deduplication rules. See [release notes](docs/release-45.0.0.md).
 
-## 44.2.0 — draft
+Python adoption is verified for revision
+`1ddc6715f23a995e01914507aa43724b6d004470` against Contract revision
+`d32c3a83bfc6dc0ce6de35bd04c8b3b501ba50b1`, artifact
+`49612793496b33c3ac1a2a79cd10cb0b241d249deef5a145da6d6583bf3ef6fd`, and
+[central conformance run 48936077390](https://github.com/AndersonBY/vv-agent-contract/actions/runs/48936077390).
+Rust remains frozen at 23.0.0 / 0.21.x.
 
-Allocate the optional W5 WebSocket and HTTP/SSE gateway, connection-scoped
-durable replay and best-effort assistant streaming. See [release notes](docs/release-44.2.0.md).
+## 44.2.0 — historical allocation
+
+The optional W5 WebSocket and HTTP/SSE gateway, connection-scoped durable
+replay and best-effort assistant streaming were allocated here and carried into
+the verified 45.0.0 release. See [release notes](docs/release-44.2.0.md).
 
 ## 44.1.0
 

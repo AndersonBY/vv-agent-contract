@@ -303,8 +303,9 @@ No Rust support is claimed for the current boundary.
 contract-allocation-only. The original scope is recorded in the
 [41.0.0 release allocation](release-41.0.0.md). The
 [43.0.2 draft evidence](release-43.0.2.md) adds signed Python producer captures
-for W3 on SQLite and PostgreSQL. Python adoption remains pending and Rust remains
-frozen at 23.0.0 / 0.21.x.
+for W3 on SQLite and PostgreSQL. Those captures are historical evidence; current
+Python adoption is verified by Contract 45.0.0 and Rust remains frozen at
+23.0.0 / 0.21.x. See [the current release notes](release-45.0.0.md).
 
 B5 compaction source authority is deferred from 41.0.0. It would replace the
 preimage and validation of existing `context_compacted.source_digest` and
@@ -366,4 +367,6 @@ contract decision. See the [release notes](release-44.2.0.md).
 policy decision point response, canonical policy digest, and multi-approver
 approval scope. These fields change the policy and approval contract shape.
 The W6a baseline decisions remain the current default policy behavior. Python
-adoption and the central producer gate are pending for this allocation.
+adoption and the central producer gate are verified for the exact revisions
+listed in [the 45.0.0 release notes](release-45.0.0.md); the support matrix is
+the current status authority.
