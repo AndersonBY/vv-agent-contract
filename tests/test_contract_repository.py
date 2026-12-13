@@ -2782,12 +2782,6 @@ class ContractRepositoryTests(unittest.TestCase):
             },
             {"equal", "different"},
         )
-        subprocess.run(
-            ["node", str(ROOT / "scripts/verify_jcs.mjs")],
-            check=True,
-            capture_output=True,
-        )
-
     def test_rfc8785_vectors_match_ecmascript_reference_serialization(self) -> None:
         subprocess.run(
             ["node", str(ROOT / "scripts/verify_jcs.mjs")],

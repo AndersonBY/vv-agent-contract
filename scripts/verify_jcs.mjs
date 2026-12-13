@@ -112,9 +112,15 @@ function nestedDigests(wire, label) {
     if (vectorValues(value).sha256 !== expected) fail(`${label}: nested digest mismatch`);
   }
 }
-function verifyFact(vector, label, value) {
-  const bytes = decode(vector, label);
-  if (!bytes.equals(Buffer.from(canonicalize(value), "utf8"))) fail(`${label}: canonical bytes mismatch`);
+function verifyFact(vector, label, value, bytes = decode(vector, label)) {
+  const canonical = Buffer.from(canonicalize(value), "utf8");
+  if (!bytes.equals(canonical)) fail(`${label}: canonical bytes mismatch`);
+  if (vector.canonical_json_base64 !== undefined && vector.canonical_json_base64 !== bytes.toString("base64")) {
+    fail(`${label}: canonical base64 mismatch`);
+  }
+  if (vector.canonical_json_utf8_bytes !== undefined && vector.canonical_json_utf8_bytes !== bytes.length) {
+    fail(`${label}: canonical byte count mismatch`);
+  }
   if (value?.record_id !== undefined) {
     const id = recordId(value);
     if (value.record_id !== id || (vector.record_id !== undefined && vector.record_id !== id)) {
@@ -140,7 +146,7 @@ function verifyFacts(fixture, name) {
     if (value === undefined) {
       value = label.endsWith(".rejected_request") ? decoded : Object.fromEntries(Object.keys(decoded).map(key => [key, v[key]]));
     }
-    verifyFact(v, `${name}/${label}`, value);
+    verifyFact(v, `${name}/${label}`, value, bytes);
   });
 }
 function verifyPrompts() {
@@ -439,7 +445,6 @@ if (process.argv.includes("--verify-w3-producer")) {
   const trustedStorage = readFixture("trusted_storage_s1.json");
   for (const vector of trustedStorage.accepted_cases) {
     verifyFact(vector, `trusted-storage-s1/${vector.name}`, vector.wire);
-    verifyVector(`trusted-storage-s1/${vector.name}`, vector.wire, vector);
   }
   const diagnostics = readFixture("session_record_diagnostics.json").canonical;
   for (const kind of ["record", "inbox"]) {
