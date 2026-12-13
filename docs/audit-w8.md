@@ -16,7 +16,7 @@ with the same canonical event bytes is an idempotent success. A duplicate with
 different bytes, a sequence gap, or a chain mismatch is a terminal integrity
 error and must not advance the cursor.
 
-The language-neutral sink operation is `deliver(event) -> acknowledged`. A false
+The language-neutral sink operation is `send(event) -> acknowledged`. A false
 or exceptional result leaves the cursor at its previous value. Sinks do not join
 the SQL transaction and cannot claim that an external notification is a business
 commit. The producer must preserve the event until the audit cursor is acked.
