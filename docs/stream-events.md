@@ -50,6 +50,18 @@ unavailable values are omitted, never fabricated as zero. Deltas are optional,
 volatile and ordered within delivery; sink loss cannot affect definitive receipt
 content, state or recovery. Reasoning and diagnostics are private by default.
 
+The App Server v5 projection may expose an opted-in reasoning stream as
+`item/reasoning/delta`. The client advertises `initialize.capabilities.reasoning`
+and the host authorizes the `item/reasoning` scope before private content is
+sent. The first delta for a cycle is preceded by `item/started` and the active
+reasoning item is closed by `item/completed` before the next cycle or non-reasoning event
+or terminal outcome. Delta params include `itemId`, `threadId`, `turnId`,
+`delta`, `cycleIndex`, `createdAt` and a strictly increasing per-thread
+reasoning delivery `sequence`, with optional `reasoningChars`. Sequence values are transport
+metadata and do not alter RunEvent v6 or session record bytes. After a
+disconnect, authorized clients recover canonical reasoning events through
+`thread/events/list`. Live sequence values are not replay cursors.
+
 Diagnostic has required level (debug/info/warning/error), nonempty code and JSON
 object details. details is the explicit extension map; it cannot override identity
 or carry state authority. Content-free model accounting is specified in

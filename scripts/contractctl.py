@@ -375,7 +375,7 @@ def validate_contract(root: Path) -> dict[str, Any]:
         session_report = validate_session_fixtures(root)
     except ValidationError as exc:
         raise ContractError(f"session fixtures: {exc}") from exc
-    if version == "45.0.0":
+    if version in {"45.0.0", "45.1.0"}:
         from policy_w6b import validate_policy_document, validate_approval_quorum
         policy_fixture = load_json(fixtures / "policy_w6b.json")
         policy_schema = load_json(fixtures / "policy_w6b.schema.json")

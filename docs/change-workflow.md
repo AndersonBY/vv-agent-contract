@@ -61,7 +61,7 @@ entry. Only then may the support matrix become verified.
 
 ## Current verified adoption
 
-Contract 45.0.0 is the current verified release. The support matrix records
+Contract 45.1.0 is the current release candidate. The support matrix records
 Python revision `1ddc6715f23a995e01914507aa43724b6d004470`, Contract revision
 `d32c3a83bfc6dc0ce6de35bd04c8b3b501ba50b1`, and central run
 `48936077390`. Rust remains frozen at its verified 23.0.0 / 0.21.x baseline.

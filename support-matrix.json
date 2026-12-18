@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "contract_version": "45.0.0",
-  "status": "verified",
+  "contract_version": "45.1.0",
+  "status": "pending-adoption",
   "required_implementations": [
     "python"
   ],
@@ -9,9 +9,8 @@
     "python": {
       "repository": "https://github.com/AndersonBY/vv-agent",
       "branch": "main",
-      "contract_version": "45.0.0",
-      "status": "verified",
-      "verified_revision": "1ddc6715f23a995e01914507aa43724b6d004470"
+      "contract_version": "45.1.0",
+      "status": "pending-adoption"
     },
     "rust": {
       "repository": "https://github.com/AndersonBY/vv-agent-rs",
@@ -22,7 +21,5 @@
       "verified_revision": "00f4240786f1adea1dc0c4730da8ddd06a5ab8ac"
     }
   },
-  "adoption_note": "v45.0.0 passed the required implementation snapshots and cross-repository producer gates.",
-  "last_verified_at": "2026-12-12T06:13:35Z",
-  "cross_repository_run": "https://github.com/AndersonBY/vv-agent-contract/actions/runs/48936077390"
+  "adoption_note": "45.1.0 release pending the required Python producer and cross-repository conformance gates."
 }

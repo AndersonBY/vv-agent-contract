@@ -1242,7 +1242,12 @@ ordered accepted pending inputs, including future-available inputs. Availability
 uses the stored timestamp, not a wall-time filter. Operational records alone do
 not change it.
 Reads from different nodes at the same durable cut return the same version.
-Private reasoning, encrypted reasoning and provider blobs MUST NOT be returned.
+Private reasoning, encrypted reasoning and provider blobs MUST NOT be returned
+unless the App Server client explicitly negotiates `capabilities.reasoning` and
+the host authorizes the `item/reasoning` scope. Negotiated reasoning delivery
+uses the volatile `item/reasoning/delta` projection and its started/completed
+item lifecycle. It does not change the persisted RunEvent or session record
+format. Authorized reconnects use `thread/events/list` for canonical recovery.
 New App Server sessions retain an initial compiled definition in the existing
 attributes.app_server_context JSON extension. Reads use it before the first
 turn, then the latest admitted turn definition. Existing sessions without a

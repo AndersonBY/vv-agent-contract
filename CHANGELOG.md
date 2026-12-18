@@ -1,5 +1,13 @@
 # Changelog
 
+## 45.1.0 — 2026-12-18
+
+Add the opt-in App Server reasoning Item stream. `item/reasoning/delta` carries
+cycle identity, delivery sequencing and optional character counts, with started
+and completed Item lifecycle notifications. Reasoning remains private by default
+and reconnect recovery uses the durable `thread/events/list` projection. See
+[release notes](docs/release-45.1.0.md).
+
 ## 45.0.0 — 2026-12-11
 
 W6b adds the declarative policy document, canonical digest, policy decision point response, multi-approver binding, and the W8 audit consumer with stable JSONL/HTTP delivery, canonical byte verification, and chain/deduplication rules. See [release notes](docs/release-45.0.0.md).
