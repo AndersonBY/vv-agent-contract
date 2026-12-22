@@ -207,7 +207,12 @@ exhaustion. A recv timeout leaves timeout/incomplete evidence and MUST be saved
 and rethrown on vendor body consumption.
 Status codes, response headers, Retry-After, x-should-retry, vendor retry decisions,
 physical retry counts and backoff calculations MUST match the native default
-client. Pre-reading may add bounded observation latency before those decisions;
+client for the selected adapter. In Contract 46 the Anthropic transport
+uses the vv-llm HTTP retry policy. Complete 409 and 400 responses end the
+physical request even with x-should-retry. Complete 429 responses respect
+Retry-After. An unreadable body produces a transport failure with transport
+backoff and no usable retry headers. Incomplete outcomes stay Unknown.
+Pre-reading may add bounded observation latency before those decisions;
 only the read timeout is shortened as specified above. Complete intermediate
 409s, retry-enabled 400s and all-429 invocations therefore still qualify.
 The attempt limit is NOT an HTTP request limit. Per-request observation is

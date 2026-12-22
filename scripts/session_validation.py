@@ -59,7 +59,6 @@ BOUNDARY_STAGES = {
 HANDLE_VARIANTS = {"provider", "approval", "user", "child"}
 HISTORICAL_SESSION_FIXTURES = {
     "host_summary_requests.json",
-    "model_rejection.json",
     "session_projection.json",
     "unseen_input_protection.json",
     "yieldable_waits.json",

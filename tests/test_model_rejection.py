@@ -267,6 +267,8 @@ class ModelRejectionTests(unittest.TestCase):
                 ("retry_true_400", 3, 400, 2),
             ):
                 case = cases[f"retry_{provider}_{label}"]
+                if provider == "anthropic" and label in {"conflict", "retry_true_400"}:
+                    physical, sleeps = 1, 0
                 self.assertEqual(case["physical_http_requests"], physical)
                 self.assertEqual(case["unknowns"], [])
                 self.assertEqual(case["terminal"]["reason"], "model_request_rejected")
@@ -287,16 +289,16 @@ class ModelRejectionTests(unittest.TestCase):
                 ("oversized", 2, 0),
             ):
                 case = cases[f"retry_{provider}_{label}"]
+                delays = [7] * sleep_count
+                if provider == "anthropic" and label.endswith("_timeout"):
+                    physical, delays = 6, [0.5, 1.0] * 2
                 self.assertEqual(case["physical_http_requests"], physical)
                 self.assertEqual(len(case["unknowns"]), 2)
                 self.assertTrue(all(u["duplicate_cost_risk"] for u in case["unknowns"]))
                 self.assertEqual(case["receipts"], [])
                 self.assertEqual(case["terminal"]["reason"], "model_outcome_unknown")
                 self.assertTrue(case["terminal"]["unconfirmed_operations"])
-                self.assertEqual(len(case["vendor_retry_sleeps"]), sleep_count)
-                self.assertTrue(
-                    all(
-                        s["status_code"] == 429 and s["delay_seconds"] == 7
-                        for s in case["vendor_retry_sleeps"]
-                    )
+                self.assertEqual(
+                    case["vendor_retry_sleeps"],
+                    [{"status_code": 429, "delay_seconds": delay} for delay in delays],
                 )
