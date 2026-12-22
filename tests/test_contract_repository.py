@@ -575,7 +575,6 @@ class ContractRepositoryTests(unittest.TestCase):
                 "PYTEST_ADDOPTS": "-x",
                 "PYTEST_PLUGINS": "local_plugin",
                 "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-                "TIKTOKEN_CACHE_DIR": "",
                 "PGPORT": "5432",
                 "VV_AGENT_TEST_POSTGRES_DSN": "postgresql://stale",
                 "VV_AGENT_TEST_REDIS_URL": "redis://stale",
@@ -600,7 +599,6 @@ class ContractRepositoryTests(unittest.TestCase):
         self.assertEqual(env["CI"], "true")
         self.assertEqual(env["UV_NO_SOURCES"], "1")
         self.assertEqual(env["VV_AGENT_RUN_LIVE_TESTS"], "0")
-        self.assertTrue(Path(env["TIKTOKEN_CACHE_DIR"]).is_absolute())
         explicit_dsn = "postgresql://vv_agent:vv_agent_test@127.0.0.1:5432/vv_agent_test"
         self.assertEqual(
             cross_repository_conformance.conformance_env(postgres_dsn=explicit_dsn)[
@@ -750,7 +748,7 @@ class ContractRepositoryTests(unittest.TestCase):
         report = contractctl.validate_contract(ROOT)
         matrix = json.loads((ROOT / "support-matrix.json").read_text(encoding="utf-8"))
 
-        self.assertEqual(report["version"], "45.1.0")
+        self.assertEqual(report["version"], "46.0.0")
         self.assertEqual(report["domains"], 18)
         self.assertEqual(report["fixture_files"], 92)
         self.assertEqual(report["manifest_entries"], 91)

@@ -1,8 +1,8 @@
 # vv-agent-contract
 
-语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。Contract 45.1.0 是当前发布候选版本，
-定义 App Server v5 的 W6b 声明式策略边界和 W8 审计导出。Python adoption 已通过中央 conformance 门禁；Rust 冻结在已验证的
-23.0.0 / 0.21.x。[发布说明](docs/release-45.1.0.md)
+语言无关的公共行为、canonical fixtures 和严格 wire schema 契约。Contract 46.0.0 是当前发布候选版本，
+更新了模型请求、用量记账和压缩策略。Python 待中央验证，Rust 冻结在已验证的
+23.0.0 / 0.21.x。[发布说明](docs/release-46.0.0.md)
 
 实现通过 contract.lock.json 锁定精确版本、revision、artifact 与 manifest 摘要；
 vendored snapshot 只能由同步脚本生成。共享行为先在本仓库定义，再由真实 producer
@@ -28,4 +28,4 @@ python3 scripts/contractctl.py build --output-dir dist
 - [Authoring and adoption](docs/change-workflow.md)
 - [Version policy](docs/versioning-policy.md)
 
-W8 审计导出契约见 [docs/audit-w8.md](docs/audit-w8.md)，已纳入 Contract 45.1.0 的 Python adoption 待验证范围。
+W8 审计导出契约见 [docs/audit-w8.md](docs/audit-w8.md)，已纳入 Contract 46.0.0 的 Python adoption 待验证范围。

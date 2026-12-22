@@ -1,5 +1,7 @@
 # Versioning and forward-only policy
 
+[Contract 46.0.0](release-46.0.0.md) changes model request defaults, usage accounting and context capacity planning.
+
 HEAD defines one current shape for public APIs, prompts, tools, session records,
 inbox values, events and wire protocols. A changed shape updates canonical docs,
 fixtures and active consumers together and deletes replaced readers, writers,

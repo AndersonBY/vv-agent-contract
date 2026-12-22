@@ -143,7 +143,7 @@ def tokenizer_binding() -> dict[str, Any]:
         obj(
             {
                 "model_identity": TEXT,
-                "counting_method": enum("provider_reported", "tokenizer"),
+                "counting_method": enum("provider_reported", "tokenizer", "utf8_estimate"),
                 "implementation_id": TEXT,
                 "asset_identity": TEXT,
                 "normalization_id": TEXT,

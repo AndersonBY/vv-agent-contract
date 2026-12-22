@@ -340,7 +340,7 @@ handler); a different handler rejects publication before the input is stored.
 `steer`, provider/result evidence, control and other
 inbox kinds remain level 1 and do not add a control requirement.
 `turn_started.tokenizer_binding` is null or closed
-`{model_identity:T,counting_method:provider_reported|tokenizer,implementation_id:T,
+`{model_identity:T,counting_method:provider_reported|tokenizer|utf8_estimate,implementation_id:T,
 asset_identity:T,normalization_id:T}`. A replayable counting capability freezes this
 binding and matching worker capability IDs before dispatch.
 
@@ -729,7 +729,7 @@ source, prefix, tail, budget and recovery manifest. The existing
 retains its equality check against that replacement.
 
 Only a trusted worker may publish `counting_evidence`. Its turn has a frozen
-`turn_started.tokenizer_binding` with `counting_method="tokenizer"`. Level 4
+`turn_started.tokenizer_binding` with `counting_method="utf8_estimate"` for new work or `"tokenizer"` for exact receipts as defined in [the capacity policy](release-46.0.0.md). Level 4
 must come from the selected new-turn input's authenticated, trusted
 pre-admission bound. Use the selected input's typed requirements when present
 and the authenticated creation bootstrap otherwise. The bootstrap is persistent
@@ -746,7 +746,7 @@ MUST require an authorized active turn before accepting a level-4
 turn selection order and reads no C bodies. Every accepted compaction in such a
 bound turn MUST carry
 the evidence. A bound turn admitted below level 4 continues to use level 1.
-Turns without a tokenizer binding of this method continue to use level 1.
+Turns without a binding of either retained method continue to use level 1.
 This rule covers summary, emergency and microcompaction regardless of trigger,
 including a host-requested replacement.
 Summary output and tool result metadata supply neither counts nor evidence.

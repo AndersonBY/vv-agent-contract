@@ -1,5 +1,7 @@
 # Language-neutral parity contract
 
+[Contract 46.0.0](release-46.0.0.md) changes model request defaults, usage accounting and context capacity planning.
+
 The current contract has one execution authority: the [session kernel](session-kernel.md)
 log/inbox. Observable public behavior is language-neutral; symbol spellings are
 adaptation mappings. Python is the only required implementation. Rust remains

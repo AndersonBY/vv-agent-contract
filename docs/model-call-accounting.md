@@ -28,7 +28,8 @@ Usage is captured before an after-model callback can change content. Hooks canno
 change normalized usage or provider identity. All attempts, including failures and
 unknowns, contribute to task totals. A count is null if any dispatched attempt
 lacks it. Cache aggregation requires complete corresponding observations. Unknown
-usage is never zero. An empty ledger has exact zero token totals and
+usage is never zero. Missing or explicitly estimated measurements do not
+contribute to total or uncached token budgets. See [capacity and usage](release-46.0.0.md). An empty ledger has exact zero token totals and
 accounting_missing cache status. Cycle records do not duplicate this ledger.
 
 Before provider effects, a durably admitted op_started retains dispatch identity,
