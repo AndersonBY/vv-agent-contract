@@ -61,7 +61,7 @@ entry. Only then may the support matrix become verified.
 
 ## Current adoption
 
-Contract 46.0.0 requires a new exact Python revision pair. Only the central
+Contract 46.0.1 requires a new exact Python revision pair. Only the central
 workflow may mark the pair verified. See support-matrix.json for status.
 
 ## Frozen implementations

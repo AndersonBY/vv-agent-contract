@@ -1,5 +1,11 @@
 # Changelog
 
+## 46.0.1 — 2026-12-23
+
+[Contract 46.0.1](docs/release-46.0.1.md) aligns the hash-pinned build backend with the Python SDK.
+
+## 46.0.0 — 2026-12-23
+
 [Contract 46.0.0](docs/release-46.0.0.md) changes model request defaults, usage accounting and context capacity planning.
 
 ## 45.1.0 — 2026-12-18
