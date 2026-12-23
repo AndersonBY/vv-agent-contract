@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "contract_version": "46.0.1",
-  "status": "pending-adoption",
+  "status": "verified",
   "required_implementations": [
     "python"
   ],
@@ -10,7 +10,8 @@
       "repository": "https://github.com/AndersonBY/vv-agent",
       "branch": "main",
       "contract_version": "46.0.1",
-      "status": "pending-adoption"
+      "status": "verified",
+      "verified_revision": "8ba69b2468ce02f124b7366f883502d167079990"
     },
     "rust": {
       "repository": "https://github.com/AndersonBY/vv-agent-rs",
@@ -21,5 +22,7 @@
       "verified_revision": "00f4240786f1adea1dc0c4730da8ddd06a5ab8ac"
     }
   },
-  "adoption_note": "Python 2.0 requires the central producer and adoption gates."
+  "adoption_note": "v46.0.1 passed the required implementation snapshots and cross-repository producer gates.",
+  "last_verified_at": "2026-12-23T05:58:08Z",
+  "cross_repository_run": "https://github.com/AndersonBY/vv-agent-contract/actions/runs/51250690405"
 }
